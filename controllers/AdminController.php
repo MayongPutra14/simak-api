@@ -1488,7 +1488,7 @@ class AdminController
           }
         }
 
-        return $this->response(200, "success", "Event dan file materi terkait berhasil dihapus.");
+        return $this->response(200, "success", "Event, data absensi, dan file materi terkait berhasil dihapus.");
       } else {
         return $this->response(404, "error", "Gagal menghapus event dari database.");
       }
