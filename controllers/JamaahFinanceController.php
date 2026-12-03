@@ -3,10 +3,14 @@
 /**
  * Jamaah finance controller (read-only, role `user` only).
  *
- * Batch A scope (tasks.md §3.1–§3.3): the shared response envelope, the
- * session/role guard, and the strict input validators. The obligation and
- * transaction normalizers land in §3.4–§3.5 and the four public actions in
- * Phase 4, so this file intentionally exposes no action yet.
+ * Phase 3 scope (tasks.md §3.1–§3.7): the shared response envelope, the
+ * session/role guard, the strict input validators, the WIB/numeric
+ * serialization helpers, the obligation and transaction normalizers, and the
+ * jamaah profile block.
+ *
+ * Phase 4 batch A scope (tasks.md §4.1–§4.2): the dashboard summary and the
+ * payment-obligations list. History (§4.3) and the standalone exchange-rate
+ * action (§4.4) are still pending, and api/user.php is not wired yet (Phase 5).
  *
  * Contract rules encoded here:
  * - `data` is present on `200` only; error responses never carry partial data.
@@ -21,6 +25,7 @@
  */
 
 require_once __DIR__ . '/../api/auth.php';
+require_once __DIR__ . '/ExchangeRateService.php';
 
 class JamaahFinanceController
 {
@@ -76,6 +81,140 @@ class JamaahFinanceController
   public function __construct($dbConnection)
   {
     $this->conn = $dbConnection;
+  }
+
+  // =========================================================================
+  // PUBLIC ACTIONS (tasks.md §4.1–§4.2)
+  // =========================================================================
+
+  /**
+   * Build the Financial Dashboard payload: identity, unfiltered totals, an
+   * ordered obligation preview, the newest transactions, and the SAR rate.
+   *
+   * Contract §5.1. A missing exchange rate degrades to `null` and never fails
+   * the summary (FR-56). Every list serializes as `[]` when empty.
+   */
+  public function getMyFinanceSummary($data)
+  {
+    // 1. identity comes from the session before any payload field is read
+    $authUser = $this->requireJamaahSession();
+    $this->prepareFinanceSession();
+
+    try {
+      // 2. validate the row limits before touching the database
+      $errors = [];
+      $limits = $this->validateSummaryLimits($data, $errors);
+
+      if ($errors !== []) {
+        $this->respond(400, 'failed', 'Parameter permintaan tidak valid.', null, $errors);
+      }
+
+      $userId = (int) $authUser['id'];
+
+      // 3. reuse the shared phase 3 fetchers and the unfiltered totals
+      $obligations = $this->fetchObligationsWithTotals($userId);
+      $transactions = $this->fetchTransactions($userId);
+      $jamaah = $this->fetchJamaahProfile($userId);
+
+      // 4. dashboard order: unpaid -> partial -> paid, due date asc nulls last, id asc
+      $previewObligations = $this->sortObligations($obligations['rows']);
+      $previewObligations = array_slice($previewObligations, 0, $limits['previewLimit']);
+
+      // 5. the transaction fetcher already returns paid_at desc, then id desc
+      $recentTransactions = array_slice($transactions, 0, $limits['recentLimit']);
+
+      // 6. the rate card is best-effort: null keeps the summary at 200 (FR-56)
+      $exchangeRate = $this->fetchExchangeRateSnapshot();
+
+      $this->respond(200, 'success', 'Ringkasan keuangan berhasil diambil.', [
+        'jamaah' => $jamaah,
+        'totals' => $obligations['totals'],
+        'previewObligations' => array_values($previewObligations),
+        'recentTransactions' => array_values($recentTransactions),
+        'exchangeRate' => $exchangeRate,
+      ]);
+    } catch (Throwable $e) {
+      $this->respondServerError('Failed to build jamaah finance summary', $e);
+    }
+  }
+
+  /**
+   * Build the Payment Obligations payload: unfiltered summary, filtered footer
+   * totals, the current page of rows, and pagination.
+   *
+   * Contract §5.2. Filters narrow `items`, `filteredSummary`, and `pagination`
+   * only; `summary` must stay identical across every filter combination.
+   */
+  public function getMyPaymentObligations($data)
+  {
+    // 1. identity comes from the session before any payload field is read
+    $authUser = $this->requireJamaahSession();
+    $this->prepareFinanceSession();
+
+    try {
+      // 2. validate every filter before touching the database
+      $errors = [];
+      $search = $this->validateSearch($data, $errors);
+      $category = $this->validateEnum(
+        $data,
+        'category',
+        self::CATEGORIES,
+        self::FILTER_ALL,
+        'category harus salah satu dari all, pilgrim_payment, holy_land_payment.',
+        $errors
+      );
+      $status = $this->validateEnum(
+        $data,
+        'status',
+        self::OBLIGATION_STATUSES,
+        self::FILTER_ALL,
+        'status harus salah satu dari all, paid, partial, unpaid.',
+        $errors
+      );
+      $pagination = $this->validatePagination($data, $errors);
+
+      if ($errors !== []) {
+        $this->respond(400, 'failed', 'Parameter permintaan tidak valid.', null, $errors);
+      }
+
+      $userId = (int) $authUser['id'];
+      $obligations = $this->fetchObligationsWithTotals($userId);
+
+      // 3. the stat cards stay unfiltered and drop the dashboard-only fields
+      $summary = $obligations['totals'];
+      unset($summary['paidPercentage'], $summary['nextDueDate']);
+
+      // 4. apply search/category/status, then reuse the shared contract ordering
+      $filtered = $this->filterObligations($obligations['rows'], $search, $category, $status);
+      $filteredSummary = $this->buildFilteredObligationSummary($filtered);
+      $sorted = $this->sortObligations($filtered);
+
+      // 5. paginate the sorted rows; an empty result reports zero pages
+      $total = count($sorted);
+      $totalPages = $total > 0 ? (int) ceil($total / $pagination['perPage']) : 0;
+      $offset = ($pagination['page'] - 1) * $pagination['perPage'];
+
+      // 6. a page past the last row (or an overflowing offset) yields []
+      if (!is_int($offset) || $offset > $total) {
+        $offset = $total;
+      }
+
+      $items = array_slice($sorted, $offset, $pagination['perPage']);
+
+      $this->respond(200, 'success', 'Daftar kewajiban pembayaran berhasil diambil.', [
+        'summary' => $summary,
+        'filteredSummary' => $filteredSummary,
+        'items' => array_values($items),
+        'pagination' => [
+          'page' => $pagination['page'],
+          'perPage' => $pagination['perPage'],
+          'total' => $total,
+          'totalPages' => $totalPages,
+        ],
+      ]);
+    } catch (Throwable $e) {
+      $this->respondServerError('Failed to build jamaah payment obligations', $e);
+    }
   }
 
   // =========================================================================
@@ -633,6 +772,130 @@ class JamaahFinanceController
     ];
   }
 
+  /**
+   * Order obligations per contract §5.1/§5.2: `unpaid` before `partial` before
+   * `paid`, then `dueDate` ascending with missing deadlines last, then `id`.
+   *
+   * @param array<int,array<string,mixed>> $obligations normalized rows
+   * @return array<int,array<string,mixed>>
+   */
+  private function sortObligations(array $obligations)
+  {
+    usort($obligations, function ($left, $right) {
+      // 1. status priority: unpaid -> partial -> paid
+      $leftPriority = $this->statusSortPriority($left['status']);
+      $rightPriority = $this->statusSortPriority($right['status']);
+
+      if ($leftPriority !== $rightPriority) {
+        return $leftPriority <=> $rightPriority;
+      }
+
+      // 2. earliest due date first; rows without a deadline go last
+      if ($left['dueDate'] !== $right['dueDate']) {
+        if ($left['dueDate'] === null) {
+          return 1;
+        }
+
+        if ($right['dueDate'] === null) {
+          return -1;
+        }
+
+        return strcmp($left['dueDate'], $right['dueDate']);
+      }
+
+      // 3. stable tie-breaker keeps pagination deterministic
+      return $left['id'] <=> $right['id'];
+    });
+
+    return $obligations;
+  }
+
+  /**
+   * Numeric rank backing the contract status ordering.
+   */
+  private function statusSortPriority($status)
+  {
+    if ($status === self::STATUS_UNPAID) {
+      return 0;
+    }
+
+    if ($status === self::STATUS_PARTIAL) {
+      return 1;
+    }
+
+    return 2;
+  }
+
+  /**
+   * Narrow normalized obligations by the validated filters. Search is a
+   * case-insensitive literal match on `name` and `description` (contract §5.2),
+   * so user input can never widen the result set with SQL wildcards.
+   *
+   * @param array<int,array<string,mixed>> $obligations normalized rows
+   * @return array<int,array<string,mixed>>
+   */
+  private function filterObligations(array $obligations, $search, $category, $status)
+  {
+    $filtered = [];
+
+    foreach ($obligations as $obligation) {
+      // 1. category and derived status are exact enum comparisons
+      if ($category !== self::FILTER_ALL && $obligation['category'] !== $category) {
+        continue;
+      }
+
+      if ($status !== self::FILTER_ALL && $obligation['status'] !== $status) {
+        continue;
+      }
+
+      // 2. an empty search matches everything; otherwise match name or description
+      if ($search !== '') {
+        $name = (string) $obligation['name'];
+        $description = (string) ($obligation['description'] ?? '');
+
+        if (
+          mb_stripos($name, $search, 0, 'UTF-8') === false
+          && mb_stripos($description, $search, 0, 'UTF-8') === false
+        ) {
+          continue;
+        }
+      }
+
+      $filtered[] = $obligation;
+    }
+
+    return $filtered;
+  }
+
+  /**
+   * Aggregate the matching rows for the table footer. Unlike the dashboard
+   * totals, `totalPaid` is the sum of the matching rows' `paidAmount` so the
+   * footer always agrees with the visible table.
+   *
+   * @param array<int,array<string,mixed>> $obligations matching rows
+   * @return array{totalObligation:int,totalPaid:int,totalOutstanding:int,itemCount:int}
+   */
+  private function buildFilteredObligationSummary(array $obligations)
+  {
+    $totalObligation = 0;
+    $totalPaid = 0;
+
+    foreach ($obligations as $obligation) {
+      $totalObligation += $obligation['amount'];
+      $totalPaid += $obligation['paidAmount'];
+    }
+
+    $totalObligation = $this->toIdrInt($totalObligation, 'filtered total obligation');
+    $totalPaid = $this->toIdrInt($totalPaid, 'filtered total paid');
+
+    return [
+      'totalObligation' => $totalObligation,
+      'totalPaid' => $totalPaid,
+      'totalOutstanding' => max($totalObligation - $totalPaid, 0),
+      'itemCount' => count($obligations),
+    ];
+  }
+
   // =========================================================================
   // TRANSACTION FETCHER AND NORMALIZER (tasks.md §3.5)
   // =========================================================================
@@ -770,6 +1033,33 @@ class JamaahFinanceController
       ];
     } catch (Throwable $e) {
       $this->respondServerError('Failed to fetch jamaah profile block', $e);
+    }
+  }
+
+  // =========================================================================
+  // EXCHANGE RATE SNAPSHOT (tasks.md §4.1)
+  // =========================================================================
+
+  /**
+   * Read the SAR -> IDR snapshot for the dashboard rate card. Any service
+   * failure or missing cache collapses to `null` so the summary still answers
+   * `200` with the rest of its payload (contract §5.1, FR-56). A rate is never
+   * fabricated here.
+   *
+   * @return array<string,mixed>|null
+   */
+  private function fetchExchangeRateSnapshot()
+  {
+    try {
+      $service = new ExchangeRateService($this->conn);
+      $snapshot = $service->getSnapshot(self::SUPPORTED_BASE, self::SUPPORTED_QUOTE);
+
+      return is_array($snapshot) ? $snapshot : null;
+    } catch (Throwable $e) {
+      // a rate outage must never break the dashboard
+      error_log('Failed to load the exchange rate for the finance summary: ' . $e->getMessage());
+
+      return null;
     }
   }
 }

@@ -202,21 +202,21 @@ Do not invent a `users.kloter` column and do not filter obligations by `payment_
 ## Phase 4 — Endpoint implementations
 
 ### 4.1 `get_my_finance_summary`
-- [ ] Public method `getMyFinanceSummary($data)`; validate `previewLimit`/`recentLimit`, then use the shared aggregate from 3.4.
-- [ ] Respond with `jamaah`, `totals` (`totalObligation`, `totalPaid`, `totalOutstanding`, `paidPercentage`, `totalItems`, `paidItems`, `partialItems`, `unpaidItems`, `nextDueDate`), `previewObligations`, `recentTransactions`, `exchangeRate`.
-- [ ] `previewObligations`: apply dashboard ordering (`unpaid` → `partial` → `paid`, due date, id) and truncate to `previewLimit`.
-- [ ] `recentTransactions`: any status, `paid_at` DESC then `id` DESC, truncated to `recentLimit`.
-- [ ] `exchangeRate`: call the service; on `null` or any service failure emit `null` but still return `200` with the rest of the payload (FR-56).
-- [ ] Ensure empty lists serialize as `[]`, never `null`.
+- [x] Public method `getMyFinanceSummary($data)`; validate `previewLimit`/`recentLimit`, then use the shared aggregate from 3.4.
+- [x] Respond with `jamaah`, `totals` (`totalObligation`, `totalPaid`, `totalOutstanding`, `paidPercentage`, `totalItems`, `paidItems`, `partialItems`, `unpaidItems`, `nextDueDate`), `previewObligations`, `recentTransactions`, `exchangeRate`.
+- [x] `previewObligations`: apply dashboard ordering (`unpaid` → `partial` → `paid`, due date, id) and truncate to `previewLimit`.
+- [x] `recentTransactions`: any status, `paid_at` DESC then `id` DESC, truncated to `recentLimit`.
+- [x] `exchangeRate`: call the service; on `null` or any service failure emit `null` but still return `200` with the rest of the payload (FR-56).
+- [x] Ensure empty lists serialize as `[]`, never `null`.
 - **Output:** dashboard JSON matching contract §5.1, verified against the seed totals: `58000000`, `37000000`, `21000000`, `63.8`, `5/1/2/2`, `2025-04-14`.
 
 ### 4.2 `get_my_payment_obligations`
-- [ ] Public method `getMyPaymentObligations($data)`; validate `search`/`category`/`status`/`page`/`perPage`.
-- [ ] Use all caller obligations; build unfiltered `summary` (same fields as dashboard totals minus `paidPercentage` and `nextDueDate`).
-- [ ] Apply filters on `name`/`description` (case-insensitive contains), `category`, and derived `status`; compute `filteredSummary` (`totalObligation`, `totalPaid`, `totalOutstanding`, `itemCount`) over all matching rows.
-- [ ] Sort per contract §5.2 (`unpaid` → `partial` → `paid`, `due_date` ASC nulls last, `id` ASC) and slice for the requested page.
-- [ ] Return `items`, `pagination` (`page`, `perPage`, `total`, `totalPages`), and `totalPages = 0` when `total = 0`.
-- [ ] Ensure `summary` is byte-identical across filter combinations; `pagination.total` equals `filteredSummary.itemCount`.
+- [x] Public method `getMyPaymentObligations($data)`; validate `search`/`category`/`status`/`page`/`perPage`.
+- [x] Use all caller obligations; build unfiltered `summary` (same fields as dashboard totals minus `paidPercentage` and `nextDueDate`).
+- [x] Apply filters on `name`/`description` (case-insensitive contains), `category`, and derived `status`; compute `filteredSummary` (`totalObligation`, `totalPaid`, `totalOutstanding`, `itemCount`) over all matching rows.
+- [x] Sort per contract §5.2 (`unpaid` → `partial` → `paid`, `due_date` ASC nulls last, `id` ASC) and slice for the requested page.
+- [x] Return `items`, `pagination` (`page`, `perPage`, `total`, `totalPages`), and `totalPages = 0` when `total = 0`.
+- [x] Ensure `summary` is byte-identical across filter combinations; `pagination.total` equals `filteredSummary.itemCount`.
 - **Output:** contract §5.2 JSON; with no filters the summary equals the dashboard totals and `total = 5`, `totalPages = 1` at `perPage = 10`.
 
 ### 4.3 `get_my_payment_history`

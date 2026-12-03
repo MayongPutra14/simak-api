@@ -420,3 +420,85 @@ Script: `%TEMP%\opencode\verify_jamaah_finance.php` (deleted after the run) invo
 - Protected `CHECKSUM TABLE` values identical to the Phase 1.5 baseline (`users` 4201796024, `keberangkatan` 2731923509, `attendances` 402448775, `events` 1814920635, `landing_sections` 3603662873, `app_settings` 2010996451).
 - `api/user.php`, `api/admin.php`, `api/leader.php`, `UserController.php` untouched; Phase 5 wiring still pending.
 - Temporary verification script removed; no debug route or debug code left in the repository.
+
+## Phase 4 Batch A (4.1–4.2) — Dashboard summary and payment-obligations list
+
+**Date:** 2026-12-04
+**Runtime:** PHP 8.2.12 CLI (`C:\xampp\php\php.exe`), MariaDB 10.4.32, `simak_db`, seeded jamaah `users.id = 43`.
+**Scope:** `controllers/JamaahFinanceController.php` only. No entrypoint wiring (Phase 5), no schema change, no new write path.
+
+### Files touched
+
+| File | Change |
+| ---- | ------ |
+| `controllers/JamaahFinanceController.php` | Added the two public actions, the shared obligation sorter, the filter + filtered-summary helpers, and the exchange-rate snapshot helper. |
+| `docs/finance-simak/jamaah/tasks.md` | Sub-phases 4.1 and 4.2 checked off. |
+
+### New surface
+
+```php
+public function getMyFinanceSummary($data)        // 4.1, contract §5.1
+public function getMyPaymentObligations($data)    // 4.2, contract §5.2
+
+private function sortObligations(array $obligations)
+private function statusSortPriority($status)      // unpaid 0, partial 1, paid 2
+private function filterObligations(array $obligations, $search, $category, $status)
+private function buildFilteredObligationSummary(array $obligations)
+private function fetchExchangeRateSnapshot()      // array|null, never throws
+```
+
+`require_once __DIR__ . '/ExchangeRateService.php'` was added beside the existing `api/auth.php` include; the class is instantiated per summary request only.
+
+### 4.1 Summary
+
+- Order: `requireJamaahSession()` → `prepareFinanceSession()` → `validateSummaryLimits()` → `400` when invalid → shared Phase 3 fetchers. Identity is always the session `users.id`; the body `user_id` is never read.
+- `previewObligations` reuses the normalized rows, sorted `unpaid` → `partial` → `paid`, then `dueDate` ASC with nulls last, then `id` ASC, then sliced to `previewLimit`.
+- `recentTransactions` uses the fetcher's `paid_at DESC, id DESC` order (any status) sliced to `recentLimit`.
+- Both lists pass through `array_values()` + `array_slice()`, so empty results encode as `[]`.
+- `exchangeRate` calls `ExchangeRateService::getSnapshot('SAR', 'IDR')`; a `null` result or any throwable is logged and returned as JSON `null` while the summary still answers `200` (FR-56). `totals`/`jamaah` are never computed from the rate.
+
+### 4.2 Payment obligations
+
+- Validation order: `search` → `category` → `status` → `page`/`perPage`; the first offending field is reported with `errors`, never partial data.
+- `summary` is the unfiltered shared totals array with `paidPercentage` and `nextDueDate` removed, so its key order matches contract §5.2 exactly and cannot drift with filters.
+- `filterObligations()` runs literal, case-insensitive `mb_stripos()` checks on `name` + `description` (no SQL wildcards), exact `category`, and derived `status` (post-D2 override). Inactive-item obligations stay eligible (BR-09).
+- `filteredSummary.totalPaid` is the sum of the matching rows' `paidAmount`, so the footer agrees with the visible table; `totalOutstanding = max(totalObligation - totalPaid, 0)`; `itemCount = count(matching rows)`.
+- Rows are sorted with the same comparator as 4.1, then paginated. `totalPages = ceil(total / perPage)`, forced to `0` when `total = 0`; a page beyond the last row yields `items: []`. Overflowing page arithmetic is clamped to `total` before `array_slice()`.
+
+### Verification (`php -l` + temporary CLI harness, 73/73 assertions passed)
+
+`php -l controllers/JamaahFinanceController.php` → `No syntax errors detected`.
+
+Temporary scripts `%TEMP%\opencode\pf4a_verify.php` + `pf4a_target.php` (deleted after the run) ran each case in its own subprocess because `respond()` exits, with `$_SESSION['user_id']` set to the seeded jamaah.
+
+| Check | Expected | Actual |
+| ----- | -------- | ------ |
+| `totals` (4.1) | 58000000 / 37000000 / 21000000 / 63.8 / 5 / 1 / 2 / 2 / 2025-04-14 | identical |
+| `jamaah` block | 43, Gilang Mayong Saputra, batch null, zone A | identical |
+| `previewObligations` order | ids `[14, 15, 12, 13, 11]`, statuses `[unpaid, unpaid, partial, partial, paid]`, O3 `dueDate` null last | identical |
+| `recentTransactions` order | ids `[22, 21, 19, 20, 23]`, statuses `[pending, pending, verified, verified, rejected]` | identical |
+| `previewLimit` / `recentLimit` | defaults 5/5; `2`/`3` slice; digit string `"3"` accepted | identical |
+| Limit validation | `previewLimit: 50` and `recentLimit: 0` → `400` with the matching `errors` field | identical |
+| `exchangeRate` | object `SAR`/`IDR`, numeric rate, `+07:00` `fetchedAt`, `isStale: false` | identical |
+| `summary` (4.2) | exactly 7 keys, byte-identical to the dashboard totals minus `paidPercentage`/`nextDueDate` | identical |
+| Default list | order `[14, 15, 12, 13, 11]`, `total 5`, `totalPages 1`, `filteredSummary` 58000000/37000000/21000000/5 | identical |
+| `status: paid` | one row (id 11), filtered 12500000/10000000/2500000/1, `summary` unchanged | identical |
+| `category: holy_land_payment` | ids `[12, 13]`, filtered 35000000/27000000/8000000/2, `summary` unchanged | identical |
+| `search: "  AKOMODASI  "` | id 12 only (trimmed, case-insensitive) | identical |
+| `search: "TENDA BER-AC"` | id 12 via `description`, `total 1` | identical |
+| `search: "zzz-no-match"` | raw `"items":[]`, zeroed `filteredSummary`, `totalPages 0` | identical |
+| Page beyond last | `perPage 5, page 9` → `items: []`, `totalPages 1` | identical |
+| Filter validation | `perPage: 2`, `page: 0`, unknown `category`, unknown `status` → `400` with the matching field | identical |
+| Tampering | body `user_id: 1` with session 43 → still only user 43 rows | identical |
+| Guard | admin session and no session → `401`, no `data` key | identical |
+| Rate outage | cache row deleted + unreachable upstream → `200`, `"exchangeRate":null`, totals intact | identical |
+| Raw JSON | `"totalObligation":58000000`, `"paidPercentage":63.8`, numeric IDs, no quoted money | identical |
+
+`perPage: 2` was asserted as `400 errors.perPage`, per validation matrix §0.2 and contract §5.2 (`perPage` 5–50); the §6.3 row expecting 2 rows for `perPage: 2` conflicts with those two sources.
+
+### State after this batch
+
+- Finance tables unchanged: 5 items / 5 obligations / 8 transactions / 1 rate (`SAR`/`IDR` `4901.5200` restored after the outage test).
+- Protected `CHECKSUM TABLE` values identical to the Phase 1.5 baseline (`users` 4201796024, `keberangkatan` 2731923509, `attendances` 402448775, `events` 1814920635, `landing_sections` 3603662873, `app_settings` 2010996451).
+- `api/user.php`, `api/admin.php`, `api/leader.php`, `UserController.php` untouched; Phase 5 wiring still pending.
+- Temporary verification scripts removed; no debug route or debug code left in the repository.
