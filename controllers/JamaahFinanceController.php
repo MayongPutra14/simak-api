@@ -8,9 +8,9 @@
  * serialization helpers, the obligation and transaction normalizers, and the
  * jamaah profile block.
  *
- * Phase 4 batch A scope (tasks.md §4.1–§4.2): the dashboard summary and the
- * payment-obligations list. History (§4.3) and the standalone exchange-rate
- * action (§4.4) are still pending, and api/user.php is not wired yet (Phase 5).
+ * Phase 4 scope (tasks.md §4.1–§4.4): the dashboard summary, the
+ * payment-obligations list, the payment-history list, and the standalone
+ * exchange-rate action. `api/user.php` is not wired yet (Phase 5).
  *
  * Contract rules encoded here:
  * - `data` is present on `200` only; error responses never carry partial data.
@@ -69,6 +69,10 @@ class JamaahFinanceController
   private const STATUS_PARTIAL = 'partial';
   private const STATUS_UNPAID = 'unpaid';
 
+  /** Transaction statuses that affect paid values and the year filter options. */
+  private const TRANSACTION_VERIFIED = 'verified';
+  private const TRANSACTION_PENDING = 'pending';
+
   /** Every finance timestamp is rendered in WIB, never in the PHP default zone. */
   private const WIB_TIMEZONE = '+07:00';
 
@@ -84,7 +88,7 @@ class JamaahFinanceController
   }
 
   // =========================================================================
-  // PUBLIC ACTIONS (tasks.md §4.1–§4.2)
+  // PUBLIC ACTIONS (tasks.md §4.1–§4.4)
   // =========================================================================
 
   /**
@@ -214,6 +218,113 @@ class JamaahFinanceController
       ]);
     } catch (Throwable $e) {
       $this->respondServerError('Failed to build jamaah payment obligations', $e);
+    }
+  }
+
+  /**
+   * Build the Payment History payload: unfiltered header summary, the current
+   * page of transactions (any status), the dynamic year options, and
+   * pagination.
+   *
+   * Contract §5.3. Only `verified` transactions feed the summary; filters
+   * narrow `items` and `pagination` only.
+   */
+  public function getMyPaymentHistory($data)
+  {
+    // 1. identity comes from the session before any payload field is read
+    $authUser = $this->requireJamaahSession();
+    $this->prepareFinanceSession();
+
+    try {
+      // 2. validate every filter before touching the database
+      $errors = [];
+      $search = $this->validateSearch($data, $errors);
+      $category = $this->validateEnum(
+        $data,
+        'category',
+        self::CATEGORIES,
+        self::FILTER_ALL,
+        'category harus salah satu dari all, pilgrim_payment, holy_land_payment.',
+        $errors
+      );
+      $year = $this->validateYear($data, $errors);
+      $pagination = $this->validatePagination($data, $errors);
+
+      if ($errors !== []) {
+        $this->respond(400, 'failed', 'Parameter permintaan tidak valid.', null, $errors);
+      }
+
+      $userId = (int) $authUser['id'];
+
+      // 3. one scoped fetch, already ordered paid_at desc then id desc
+      $transactions = $this->fetchTransactions($userId);
+
+      // 4. the header summary and the year select always ignore the filters
+      $summary = $this->buildTransactionSummary($transactions);
+      $years = $this->collectTransactionYears($transactions);
+
+      // 5. narrow the rows, then paginate the filtered result
+      $filtered = $this->filterTransactions($transactions, $search, $category, $year);
+      $total = count($filtered);
+      $totalPages = $total > 0 ? (int) ceil($total / $pagination['perPage']) : 0;
+      $offset = ($pagination['page'] - 1) * $pagination['perPage'];
+
+      // 6. a page past the last row (or an overflowing offset) yields []
+      if (!is_int($offset) || $offset > $total) {
+        $offset = $total;
+      }
+
+      $items = array_slice($filtered, $offset, $pagination['perPage']);
+
+      $this->respond(200, 'success', 'Riwayat pembayaran berhasil diambil.', [
+        'summary' => $summary,
+        'items' => array_values($items),
+        'filterOptions' => ['years' => $years],
+        'pagination' => [
+          'page' => $pagination['page'],
+          'perPage' => $pagination['perPage'],
+          'total' => $total,
+          'totalPages' => $totalPages,
+        ],
+      ]);
+    } catch (Throwable $e) {
+      $this->respondServerError('Failed to build jamaah payment history', $e);
+    }
+  }
+
+  /**
+   * Return the cached SAR -> IDR snapshot for the dashboard rate card.
+   *
+   * Contract §5.4. A fresh or stale cached value answers `200`; a missing cache
+   * with a failed upstream answers `500` and never a fabricated rate (FR-56).
+   */
+  public function getExchangeRate($data)
+  {
+    // 1. the rate card still requires a jamaah session, like every finance action
+    $this->requireJamaahSession();
+    $this->prepareFinanceSession();
+
+    try {
+      // 2. only SAR -> IDR is supported (decision D8)
+      $errors = [];
+      $pair = $this->validateCurrencyPair($data, $errors);
+
+      if ($errors !== []) {
+        $this->respond(400, 'failed', 'Parameter permintaan tidak valid.', null, $errors);
+      }
+
+      // 3. the service already masks upstream errors and honours the backoff window
+      $service = new ExchangeRateService($this->conn);
+      $snapshot = $service->getSnapshot($pair['base'], $pair['quote']);
+
+      // 4. no cached row and no verified upstream value: fail closed, no rate
+      if (!is_array($snapshot)) {
+        $this->respond(500, 'error', 'Kurs referensi sedang tidak tersedia. Silakan coba lagi nanti.');
+      }
+
+      $this->respond(200, 'success', 'Kurs referensi berhasil diambil.', $snapshot);
+    } catch (Throwable $e) {
+      $this->respondServerError('Failed to read the jamaah exchange rate', $e);
     }
   }
 
@@ -982,6 +1093,133 @@ class JamaahFinanceController
     } catch (Throwable $e) {
       $this->respondServerError('Failed to fetch jamaah payment transactions', $e);
     }
+  }
+
+  /**
+   * Build the unfiltered history header summary from the normalized rows.
+   * `totalPaid` and `transactionCount` count `verified` rows only, and the
+   * first verified row is the latest payment because the fetcher already
+   * orders `paid_at DESC, id DESC`.
+   *
+   * @param array<int,array<string,mixed>> $transactions normalized rows
+   * @return array{totalPaid:int,transactionCount:int,lastPayment:?array<string,mixed>}
+   */
+  private function buildTransactionSummary(array $transactions)
+  {
+    $totalPaid = 0;
+    $transactionCount = 0;
+    $lastPayment = null;
+
+    foreach ($transactions as $transaction) {
+      // 1. pending and rejected transactions never count toward paid values
+      if ($transaction['status'] !== self::TRANSACTION_VERIFIED) {
+        continue;
+      }
+
+      $transactionCount++;
+      $totalPaid += $transaction['amount'];
+
+      // 2. the newest verified row drives the "pembayaran terakhir" card
+      if ($lastPayment === null) {
+        $lastPayment = [
+          'amount' => $transaction['amount'],
+          'paymentItemName' => $transaction['paymentItemName'],
+          'paidAt' => $transaction['paidAt'],
+        ];
+      }
+    }
+
+    return [
+      'totalPaid' => $this->toIdrInt($totalPaid, 'history total paid'),
+      'transactionCount' => $transactionCount,
+      'lastPayment' => $lastPayment,
+    ];
+  }
+
+  /**
+   * Distinct WIB years from the caller's `verified` + `pending` transactions,
+   * newest first. Rejected rows never populate the year select (contract §5.3).
+   *
+   * @param array<int,array<string,mixed>> $transactions normalized rows
+   * @return array<int,int>
+   */
+  private function collectTransactionYears(array $transactions)
+  {
+    $years = [];
+
+    foreach ($transactions as $transaction) {
+      // 1. skip rejected rows and any row without a usable timestamp
+      if (!in_array($transaction['status'], [self::TRANSACTION_VERIFIED, self::TRANSACTION_PENDING], true)) {
+        continue;
+      }
+
+      $paidAt = $transaction['paidAt'];
+
+      if ($paidAt === null) {
+        continue;
+      }
+
+      // 2. the ISO timestamp is already WIB, so its prefix is YEAR(paid_at) at +07:00
+      $years[(int) substr($paidAt, 0, 4)] = true;
+    }
+
+    $years = array_keys($years);
+    rsort($years);
+
+    return $years;
+  }
+
+  /**
+   * Narrow normalized transactions by the validated filters. Search is a
+   * literal, case-insensitive match on `paymentItemName`, `referenceNo`, and
+   * `notes`, so `%`, `_`, and `\` are never treated as wildcards.
+   *
+   * @param array<int,array<string,mixed>> $transactions normalized rows
+   * @return array<int,array<string,mixed>>
+   */
+  private function filterTransactions(array $transactions, $search, $category, $year)
+  {
+    $filtered = [];
+
+    foreach ($transactions as $transaction) {
+      // 1. category is an exact enum comparison
+      if ($category !== self::FILTER_ALL && $transaction['category'] !== $category) {
+        continue;
+      }
+
+      // 2. the year filter is the WIB calendar year of paid_at
+      if ($year !== self::FILTER_ALL) {
+        $paidAt = $transaction['paidAt'];
+
+        if ($paidAt === null || (int) substr($paidAt, 0, 4) !== (int) $year) {
+          continue;
+        }
+      }
+
+      // 3. an empty search matches everything; otherwise any field may match
+      if ($search !== '') {
+        $matched = false;
+
+        foreach ([
+          (string) $transaction['paymentItemName'],
+          (string) $transaction['referenceNo'],
+          (string) ($transaction['notes'] ?? ''),
+        ] as $haystack) {
+          if (mb_stripos($haystack, $search, 0, 'UTF-8') !== false) {
+            $matched = true;
+            break;
+          }
+        }
+
+        if (!$matched) {
+          continue;
+        }
+      }
+
+      $filtered[] = $transaction;
+    }
+
+    return $filtered;
   }
 
   // =========================================================================

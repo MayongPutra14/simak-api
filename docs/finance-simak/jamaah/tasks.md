@@ -220,19 +220,19 @@ Do not invent a `users.kloter` column and do not filter obligations by `payment_
 - **Output:** contract §5.2 JSON; with no filters the summary equals the dashboard totals and `total = 5`, `totalPages = 1` at `perPage = 10`.
 
 ### 4.3 `get_my_payment_history`
-- [ ] Public method `getMyPaymentHistory($data)`; validate `search`/`category`/`year`/`page`/`perPage`.
-- [ ] `summary`: unfiltered `totalPaid` (verified sum), `transactionCount` (verified count), `lastPayment` (`amount`, `paymentItemName`, `paidAt`) or `null`.
-- [ ] `items`: current page, any status, filters on item name, `reference_no`, `notes`, `category`, and WIB `YEAR(paid_at)`; order `paid_at` DESC then `id` DESC.
-- [ ] `filterOptions.years`: distinct WIB years from the caller's `verified` + `pending` transactions, descending; computed from data, never hardcoded.
-- [ ] `pagination`: same shape/rules as 4.2; `total` is the filtered row count.
-- [ ] Treat `search` matching as case-insensitive and escape `%`/`_`/`\` so user input cannot widen the match.
+- [x] Public method `getMyPaymentHistory($data)`; validate `search`/`category`/`year`/`page`/`perPage`.
+- [x] `summary`: unfiltered `totalPaid` (verified sum), `transactionCount` (verified count), `lastPayment` (`amount`, `paymentItemName`, `paidAt`) or `null`.
+- [x] `items`: current page, any status, filters on item name, `reference_no`, `notes`, `category`, and WIB `YEAR(paid_at)`; order `paid_at` DESC then `id` DESC.
+- [x] `filterOptions.years`: distinct WIB years from the caller's `verified` + `pending` transactions, descending; computed from data, never hardcoded.
+- [x] `pagination`: same shape/rules as 4.2; `total` is the filtered row count.
+- [x] Treat `search` matching as case-insensitive and escape `%`/`_`/`\` so user input cannot widen the match.
 - **Output:** contract §5.3 JSON; seed expects `totalPaid = 37000000`, `transactionCount = 4`, last payment `19500000` / `2025-03-15`, `years = [2025, 2024]`.
 
 ### 4.4 `get_exchange_rate`
-- [ ] Public method `getExchangeRate($data)`; validate `base`/`quote` per D8 and return `400` for any unsupported pair.
-- [ ] Call the service; `200` with `{base, quote, rate, rateDate, source, fetchedAt, isStale}` when a value exists (fresh or stale cache).
-- [ ] If no cached row exists and the upstream is unreachable/invalid → `500 error` with a generic Indonesian message; no `data`, no fabricated rate.
-- [ ] Ensure a failure here cannot break 4.1 (independent calls, no shared fatal path).
+- [x] Public method `getExchangeRate($data)`; validate `base`/`quote` per D8 and return `400` for any unsupported pair.
+- [x] Call the service; `200` with `{base, quote, rate, rateDate, source, fetchedAt, isStale}` when a value exists (fresh or stale cache).
+- [x] If no cached row exists and the upstream is unreachable/invalid → `500 error` with a generic Indonesian message; no `data`, no fabricated rate.
+- [x] Ensure a failure here cannot break 4.1 (independent calls, no shared fatal path).
 - **Output:** contract §5.4 JSON, including `isStale: true` for the cached-but-failed-refresh case.
 
 ---

@@ -502,3 +502,82 @@ Temporary scripts `%TEMP%\opencode\pf4a_verify.php` + `pf4a_target.php` (deleted
 - Protected `CHECKSUM TABLE` values identical to the Phase 1.5 baseline (`users` 4201796024, `keberangkatan` 2731923509, `attendances` 402448775, `events` 1814920635, `landing_sections` 3603662873, `app_settings` 2010996451).
 - `api/user.php`, `api/admin.php`, `api/leader.php`, `UserController.php` untouched; Phase 5 wiring still pending.
 - Temporary verification scripts removed; no debug route or debug code left in the repository.
+
+## Phase 4 Batch B (4.3–4.4) — Payment history and standalone exchange rate
+
+**Date:** 2026-12-04
+**Runtime:** PHP 8.2.12 CLI (`C:\xampp\php\php.exe`), MariaDB 10.4.32, `simak_db`, seeded jamaah `users.id = 43`.
+**Scope:** `controllers/JamaahFinanceController.php` only. No entrypoint wiring (Phase 5), no schema change, no new write path. Phase 4 is now complete.
+
+### Files touched
+
+| File | Change |
+| ---- | ------ |
+| `controllers/JamaahFinanceController.php` | Added the two public actions, the transaction summary/year/filter helpers, and the transaction-status constants. File header updated to the completed Phase 4 scope. |
+| `docs/finance-simak/jamaah/tasks.md` | Sub-phases 4.3 and 4.4 checked off. |
+
+### New surface
+
+```php
+public function getMyPaymentHistory($data)        // 4.3, contract §5.3
+public function getExchangeRate($data)            // 4.4, contract §5.4
+
+private function buildTransactionSummary(array $transactions)
+private function collectTransactionYears(array $transactions)
+private function filterTransactions(array $transactions, $search, $category, $year)
+```
+
+Constants added: `TRANSACTION_VERIFIED = 'verified'`, `TRANSACTION_PENDING = 'pending'`. The public-actions section is now labelled §4.1–§4.4.
+
+### 4.3 History
+
+- Order: `requireJamaahSession()` → `prepareFinanceSession()` → `validateSearch()` → `validateEnum(category)` → `validateYear()` → `validatePagination()`; `400` on the first offending field with no partial data.
+- One scoped `fetchTransactions()` call (already `paid_at DESC, id DESC`) feeds everything; no second query.
+- `summary` ignores filters: `totalPaid` and `transactionCount` count `verified` rows only, and `lastPayment` is the first verified row (`amount`, `paymentItemName`, `paidAt`) or `null` when the caller has none.
+- `filterTransactions()` applies exact `category`, WIB `YEAR(paid_at)` via the `+07:00` ISO prefix, and literal case-insensitive `mb_stripos()` across `paymentItemName` / `referenceNo` / `notes`. Because matching happens on decoded strings, `%`, `_`, and `\` are never wildcards.
+- `filterOptions.years` is derived from `verified` + `pending` rows only (rejected excluded), de-duplicated and `rsort`ed; it ignores the request filters just like `summary`.
+- Pagination mirrors 4.2: `totalPages = 0` on an empty result, overflowing offsets clamp to `total`, `items` passes through `array_values()` so empty encodes as `[]`.
+
+### 4.4 Exchange rate
+
+- Requires the jamaah session, then validates the pair through the existing `validateCurrencyPair()` (D8). Unsupported values answer `400` with `errors.base` / `errors.quote`; the first offending field wins.
+- Calls `ExchangeRateService::getSnapshot()` directly (not the 4.1 helper) so a missing rate can be surfaced as `500` instead of `null`. Fresh and stale cache paths both return `200` with the contract shape, including `isStale: true`.
+- When the service returns `null` (no cached row + failed/invalid upstream) the action answers `500 error` with `Kurs referensi sedang tidak tersedia. Silakan coba lagi nanti.` — no `data`, no fabricated rate, no SQL text. Unexpected exceptions go through `respondServerError()`.
+
+### Verification (`php -l` + temporary CLI harness, 72/72 assertions passed)
+
+`php -l controllers/JamaahFinanceController.php` → `No syntax errors detected`.
+
+Temporary scripts `%TEMP%\opencode\pf4b_verify.php` + `pf4b_target.php` (deleted after the run) ran each case in its own subprocess with `$_SESSION['user_id']` set to the seeded jamaah. Upstream failure was simulated with `HTTPS_PROXY=http://127.0.0.1:1` (verified to force a cURL connect failure).
+
+| Check | Expected | Actual |
+| ----- | -------- | ------ |
+| `summary` (4.3) | 37000000 / 4 / last `19500000`, `Akomodasi Maktab Mina-Arafah`, `2025-03-15T14:22:00+07:00` | identical |
+| `items` order | ids `[22,21,19,20,23,18,17,24]`, statuses `[pending, pending, verified, verified, rejected, verified, verified, pending]` | identical |
+| `filterOptions.years` | `[2025, 2024]`, unchanged by filters | identical |
+| Default pagination | page 1, perPage 10, total 8, totalPages 1 | identical |
+| Search `referenceNo` | `seed-trx-2025-0003` → id 19, total 1 | identical |
+| Search `notes` | `ANGSURAN 2` → id 19 | identical |
+| Search `paymentItemName` | `konsumsi` → ids `[20,18]` | identical |
+| Wildcard escaping | `%`, `SEED-TRX-2025-000_`, `\` → `[]`, total 0 | identical |
+| `category: holy_land_payment` | ids `[19,20,23,18]`, `summary` unchanged | identical |
+| `year: "2024"` / `2025` | 1 archived row / 7 rows; `years` and `summary` unchanged | identical |
+| Page slicing | perPage 5, page 2 → ids `[18,17,24]`, totalPages 2 | identical |
+| Empty result | search miss and a jamaah with no finance rows → `"items":[]`, total 0, totalPages 0, `lastPayment: null`, `years: []` | identical |
+| Filter validation | `perPage: 2`, `page: 0`, unknown `category`, `year: "20xx"`, 101-char `search` → `400` with the matching field | identical |
+| Tampering / guard | body `user_id: 1` ignored; admin and no session → `401` | identical |
+| Rate normal | `200`, 7 keys in contract order, `SAR`/`IDR`, numeric rate, `+07:00`, `isStale: false` | identical |
+| Rate pair validation | `base: USD`, `quote: USD`, lowercase `sar` → `400`; both invalid reports `errors.base` only | identical |
+| Rate stale path | cache aged 25 h + unreachable upstream → `200`, `isStale: true`, stored rate/rateDate unchanged | identical |
+| Rate no-cache path | cache row deleted + unreachable upstream → `500 error`, no `data`, safe Indonesian message, zero fabricated rows | identical |
+| 4.1 independence | no cache + unreachable upstream → `200`, `exchangeRate: null`, totals intact (no shared fatal path) | identical |
+| Raw JSON | `"totalPaid":37000000`, `"amount":19500000`, `"rate":…` unquoted | identical |
+
+The seed cache row (`SAR`/`IDR` `4901.5200`, `rate_date 2026-12-03`) was restored after both outage simulations.
+
+### State after this batch
+
+- Finance tables unchanged: 5 items / 5 obligations / 8 transactions / 1 rate.
+- Protected `CHECKSUM TABLE` values identical to the Phase 1.5 baseline (`users` 4201796024, `keberangkatan` 2731923509, `attendances` 402448775, `events` 1814920635, `landing_sections` 3603662873, `app_settings` 2010996451).
+- `api/user.php`, `api/admin.php`, `api/leader.php`, `UserController.php` untouched; Phase 5 wiring still pending.
+- Temporary verification scripts removed; no debug route or debug code left in the repository.
