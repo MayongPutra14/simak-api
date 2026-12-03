@@ -328,3 +328,95 @@ Temporary reflection script: **26/26 validator assertions passed**, including de
 - Finance tables unchanged: 5 items / 5 obligations / 8 transactions / 1 rate.
 - Protected `CHECKSUM TABLE` values identical to the Phase 1.5 baseline (`users` 4201796024, `keberangkatan` 2731923509, `attendances` 402448775, `events` 1814920635, `landing_sections` 3603662873, `app_settings` 2010996451).
 - `api/user.php`, `api/admin.php`, `api/leader.php`, `UserController.php` untouched; no temporary files left in the repository.
+
+## Phase 3 Batch B (3.4–3.7) — Obligation/transaction normalizers, WIB serialization, jamaah profile
+
+**Date:** 2026-12-03
+**Runtime:** PHP 8.2.12 CLI, MariaDB 10.4.32, `simak_db`, seeded jamaah `users.id = 43`.
+**Scope:** `controllers/JamaahFinanceController.php` only. No entrypoint wiring (Phase 5), no schema change, no DB writes.
+
+### Files touched
+
+| File | Change |
+| ---- | ------ |
+| `controllers/JamaahFinanceController.php` | Added the serialization helpers, obligation fetcher/normalizer + shared totals, transaction fetcher/normalizer, and jamaah profile block. No public action methods yet (Phase 4). |
+| `docs/finance-simak/jamaah/tasks.md` | Sub-phases 3.4–3.7 checked off. |
+
+### New private surface
+
+```php
+prepareFinanceSession()                                  // one-time SET time_zone = '+07:00'
+formatWibTimestamp($value)                               // ISO-8601 +07:00 | null
+formatDateOnly($value)                                   // YYYY-MM-DD | null
+nullIfBlank($value)                                      // null instead of "" / "NULL" / "-" / "00:00"
+toIdrInt($value, $context)                               // int + MAX_SAFE_INTEGER assertion
+toDecimalFloat($value, $precision)                       // float | null
+fetchObligationsWithTotals($userId)                      // ['rows' => Obligation[], 'totals' => array]
+buildObligationTotals(array $obligations, $totalPaid)    // shared unfiltered aggregate
+fetchTransactions($userId)                               // Transaction[]
+fetchJamaahProfile($userId)                              // ['userId','fullName','batch','zone']
+```
+
+`requireJamaahSession()` remains the only identity source; the fetchers take the id from the session guard and never read `$data['user_id']`.
+
+### 3.4 Obligation fetcher and normalizer
+
+- `user_payment_obligations` joined to `payment_items`; **no** `is_active` filter, so the inactive-item obligation is returned (BR-09).
+- Scoped aggregate: `SUM(amount_idr)` + `MAX(paid_at)` from `payment_transactions` where `user_id = ? AND status = 'verified'`, grouped by `obligation_id`, LEFT JOINed to the obligation.
+- Per row: integer `id`/`paymentItemId`/`amount`/`paidAmount`/`remainingAmount`, `remainingAmount = max(amount - paidAmount, 0)`, `dueDate` as `YYYY-MM-DD|null`, `lastPaymentAt` as ISO-8601 `+07:00|null` when `paidAmount = 0`.
+- D2 applied after the derived status: stored `status = 'paid'` + non-null `status_note` forces `paid` without changing the amounts.
+- `totalPaid` is the caller's verified transaction sum (separate scoped query), not a per-row sum. Totals are computed once and reused by Phases 4.1–4.3.
+
+### 3.5 Transaction fetcher and normalizer
+
+- `payment_transactions` scoped by `t.user_id = ?`, joined to `user_payment_obligations` + `payment_items` for `paymentItemName`/`category` (BR-11), `LEFT JOIN users` for `recordedBy`.
+- Per row: integer `id`/`obligationId`/`amount`, `currency = "IDR"`, `originalAmount` float (2 decimals), `exchangeRate` float (4 decimals), `exchangeRateDate` date, ISO-8601 `+07:00` `paidAt`, `status` enum.
+- FX fields and `exchangeRateDate` are `null` for IDR transactions; `recordedBy` is `null` when the actor account is missing. Historical rates are never recomputed.
+- Order: `paid_at DESC`, then `id DESC`.
+
+### 3.6 Time zone and numeric serialization
+
+- `SET time_zone = '+07:00'` runs once per request before the first finance query.
+- Timestamps are parsed in a fixed `+07:00` zone and formatted with the `P` token, never with the PHP default zone.
+- IDR values are cast to `int`; percentage/rate/original amount are cast to `float` before `json_encode`.
+- `toIdrInt()` rejects any amount above `9007199254740991`.
+
+### 3.7 Jamaah profile block
+
+- Reads `users.id`, `users.nama_lengkap`, `users.zona` from the database.
+- `batch` from `keberangkatan.kloter`, ordered by `(status_jamaah = 'aktif') DESC, id DESC` (D3); blank kloter becomes `null`. Seeded `users.id = 43` has an empty kloter, so `batch = null`, `zone = "A"`.
+
+### Verification (temporary CLI script, 49/49 assertions passed)
+
+Script: `%TEMP%\opencode\verify_jamaah_finance.php` (deleted after the run) invoked the private methods through reflection with `user_id = 43`.
+
+| Check | Expected | Actual |
+| ----- | -------- | ------ |
+| `totals.totalObligation` | 58000000 | 58000000 |
+| `totals.totalPaid` | 37000000 | 37000000 |
+| `totals.totalOutstanding` | 21000000 | 21000000 |
+| `totals.paidPercentage` | 63.8 | 63.8 |
+| `totals.totalItems` | 5 | 5 |
+| `paidItems / partialItems / unpaidItems` | 1 / 2 / 2 | 1 / 2 / 2 |
+| `totals.nextDueDate` | 2025-04-14 | 2025-04-14 |
+| Obligation rows | 5 | 5 (inactive item included) |
+| D2 override (O1) | `paid`, amount 12500000, paid 10000000, remaining 2500000 | identical |
+| Null `dueDate` (O3) | `null` | `null` |
+| O3 `lastPaymentAt` | `2025-03-01T08:05:00+07:00` | `2025-03-01T08:05:00+07:00` |
+| Unpaid `lastPaymentAt` | `null` | `null` |
+| Transaction rows | 8 | 8 |
+| SAR row `originalAmount` / `exchangeRate` | 1020.41 / 4900.0 (floats) | 1020.41 / 4900.0 |
+| IDR row FX fields | all `null` | all `null` |
+| `recordedBy` (TX03) | `Admin` | `Admin` |
+| `jamaah` block | `43`, `Gilang Mayong Saputra`, `batch null`, `zone A` | identical |
+| PDO `@@session.time_zone` | `+07:00` | `+07:00` |
+| Raw JSON | `"amount":12500000`, `"paidPercentage":63.8`, `"originalAmount":1020.41`, no quoted money | identical |
+
+`php -l controllers/JamaahFinanceController.php` → `No syntax errors detected`.
+
+### State after this batch
+
+- Finance tables unchanged: 5 items / 5 obligations / 8 transactions / 1 rate. No write path was added.
+- Protected `CHECKSUM TABLE` values identical to the Phase 1.5 baseline (`users` 4201796024, `keberangkatan` 2731923509, `attendances` 402448775, `events` 1814920635, `landing_sections` 3603662873, `app_settings` 2010996451).
+- `api/user.php`, `api/admin.php`, `api/leader.php`, `UserController.php` untouched; Phase 5 wiring still pending.
+- Temporary verification script removed; no debug route or debug code left in the repository.

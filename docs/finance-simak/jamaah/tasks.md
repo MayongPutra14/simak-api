@@ -172,29 +172,29 @@ Do not invent a `users.kloter` column and do not filter obligations by `payment_
 - **Output:** single validation path used by all four actions; no action reads raw payload values without validation.
 
 ### 3.4 Implement the obligation fetch + normalizer
-- [ ] Query the session jamaah's obligations joined to `payment_items`, with a scoped derived aggregate of `verified` transactions (`SUM(amount_idr)`, `MAX(paid_at)`) grouped by `obligation_id` and filtered by the same `user_id`.
-- [ ] Do not filter by `payment_items.is_active`.
-- [ ] Normalize each row to contract §6.1: integer `id`/`paymentItemId`/`amount`/`paidAmount`/`remainingAmount`, enum `category`/`status`, `dueDate` as `YYYY-MM-DD` or `null`, `lastPaymentAt` as ISO-8601 `+07:00` or `null` when nothing was paid.
-- [ ] Apply D2 override after computing the derived status; never mutate stored rows.
-- [ ] Compute the shared unfiltered aggregate (totals, counts, percentage, next due date) from these normalized rows so all endpoints agree.
+- [x] Query the session jamaah's obligations joined to `payment_items`, with a scoped derived aggregate of `verified` transactions (`SUM(amount_idr)`, `MAX(paid_at)`) grouped by `obligation_id` and filtered by the same `user_id`.
+- [x] Do not filter by `payment_items.is_active`.
+- [x] Normalize each row to contract §6.1: integer `id`/`paymentItemId`/`amount`/`paidAmount`/`remainingAmount`, enum `category`/`status`, `dueDate` as `YYYY-MM-DD` or `null`, `lastPaymentAt` as ISO-8601 `+07:00` or `null` when nothing was paid.
+- [x] Apply D2 override after computing the derived status; never mutate stored rows.
+- [x] Compute the shared unfiltered aggregate (totals, counts, percentage, next due date) from these normalized rows so all endpoints agree.
 - **Output:** one function returning both the normalized rows and the unfiltered totals, reused by Phases 4.1–4.3.
 
 ### 3.5 Implement the transaction fetch + normalizer
-- [ ] Query `payment_transactions` scoped by `user_id`, joined to obligations/items for `paymentItemName`/`category`, and LEFT JOIN `users` for `recorded_by`.
-- [ ] Normalize to contract §6.2: integer IDs/`amount`, `currency` always `"IDR"`, `null` for absent `originalCurrency`/`originalAmount`/`exchangeRate`/`exchangeRateDate`/`method`/`notes`/`recordedBy`, ISO-8601 `+07:00` for `paidAt`, enum `status`.
-- [ ] Cast `originalAmount` to `float` (max 2 decimals) and `exchangeRate` to `float` (max 4 decimals); never recompute historical rates.
+- [x] Query `payment_transactions` scoped by `user_id`, joined to obligations/items for `paymentItemName`/`category`, and LEFT JOIN `users` for `recorded_by`.
+- [x] Normalize to contract §6.2: integer IDs/`amount`, `currency` always `"IDR"`, `null` for absent `originalCurrency`/`originalAmount`/`exchangeRate`/`exchangeRateDate`/`method`/`notes`/`recordedBy`, ISO-8601 `+07:00` for `paidAt`, enum `status`.
+- [x] Cast `originalAmount` to `float` (max 2 decimals) and `exchangeRate` to `float` (max 4 decimals); never recompute historical rates.
 - **Output:** transaction rows are JSON-number-safe and null-safe, with no `""`/`"NULL"`/`"00:00"` placeholders.
 
 ### 3.6 Enforce time zone and numeric serialization
-- [ ] On every finance request, set the PDO session time zone to `+07:00` before querying so `paid_at` filtering/sorting/year extraction is WIB.
-- [ ] Format timestamps explicitly with an offset suffix; never rely on PHP's default time zone.
-- [ ] Cast every money/percentage/rate value at the formatter boundary (`int` for IDR, `float` for rate/original amount/percentage) so `json_encode` emits numbers, not strings.
-- [ ] Assert totals stay below `9_007_199_254_740_991`.
+- [x] On every finance request, set the PDO session time zone to `+07:00` before querying so `paid_at` filtering/sorting/year extraction is WIB.
+- [x] Format timestamps explicitly with an offset suffix; never rely on PHP's default time zone.
+- [x] Cast every money/percentage/rate value at the formatter boundary (`int` for IDR, `float` for rate/original amount/percentage) so `json_encode` emits numbers, not strings.
+- [x] Assert totals stay below `9_007_199_254_740_991`.
 - **Output:** verified raw JSON contains `"amount":45000000` (no quotes) and `"paidPercentage":63.8`.
 
 ### 3.7 Create the jamaah profile block
-- [ ] Read the session user's `id`, `nama_lengkap`, and `zona`.
-- [ ] Resolve `batch` from `keberangkatan.kloter` per D3, `null` when unset; return `zone` as the letter or `null`.
+- [x] Read the session user's `id`, `nama_lengkap`, and `zona`.
+- [x] Resolve `batch` from `keberangkatan.kloter` per D3, `null` when unset; return `zone` as the letter or `null`.
 - **Output:** `jamaah` object used by the dashboard only; no other endpoint leaks identity fields beyond those documented.
 
 ---
