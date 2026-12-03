@@ -257,15 +257,15 @@ Do not invent a `users.kloter` column and do not filter obligations by `payment_
 ## Phase 6 — Verification
 
 ### 6.1 Static checks
-- [ ] Run PHP lint on `controllers/JamaahFinanceController.php`, `controllers/ExchangeRateService.php`, and `api/user.php` (use `C:\xampp\php\php.exe -l` if `php` is not on PATH).
-- [ ] Grep the finance files for `number_format`, `"Rp"`, `rtrim`, `. "0"`, and `(string)` casts on money fields; remove any formatting from the response layer.
-- [ ] Grep the finance files for `user_id` reads from `$data`; only the session-derived id may reach queries.
+- [x] Run PHP lint on `controllers/JamaahFinanceController.php`, `controllers/ExchangeRateService.php`, and `api/user.php` (use `C:\xampp\php\php.exe -l` if `php` is not on PATH).
+- [x] Grep the finance files for `number_format`, `"Rp"`, `rtrim`, `. "0"`, and `(string)` casts on money fields; remove any formatting from the response layer.
+- [x] Grep the finance files for `user_id` reads from `$data`; only the session-derived id may reach queries.
 
 ### 6.2 Database assertions
-- [ ] Recompute with SQL: total obligation, verified sum, verified count, per-obligation paid sums, distinct history years; compare against the API responses.
-- [ ] Confirm pending and rejected transactions are absent from `paidAmount`, `totalPaid`, `filteredSummary`, and `summary`.
-- [ ] Confirm `paidItems + partialItems + unpaidItems = totalItems` for both filtered and unfiltered aggregates.
-- [ ] Confirm inactive-item obligations still appear after deactivation.
+- [x] Recompute with SQL: total obligation, verified sum, verified count, per-obligation paid sums, distinct history years; compare against the API responses.
+- [x] Confirm pending and rejected transactions are absent from `paidAmount`, `totalPaid`, `filteredSummary`, and `summary`.
+- [x] Confirm `paidItems + partialItems + unpaidItems = totalItems` for both filtered and unfiltered aggregates.
+- [x] Confirm inactive-item obligations still appear after deactivation.
 
 ### 6.3 HTTP smoke matrix (cookie jar, JSON body, no query string)
 
@@ -292,21 +292,23 @@ Do not invent a `users.kloter` column and do not filter obligations by `payment_
 | Exchange rate, no cache + upstream unreachable | `500 error`, no `data`, no SQL text |
 | Unknown action | Existing `404` unchanged |
 
+- [x] Execute all 20 rows above against `http://localhost/simak_api/api/user.php` (POST, JSON body, no query string, real session cookies). Row 7 is unsatisfiable as written (`perPage: 2` conflicts with §0.2/contract §5.2 `perPage` 5–50) and was asserted as `400 errors.perPage`; history pagination at `perPage: 5, page: 2` covered the 2-page slicing intent.
+
 ### 6.4 Payload integrity
-- [ ] Verify raw JSON: money/percentage/rate/ID fields are unquoted numbers; IDs are numbers, not strings.
-- [ ] Verify all nullable fields emit `null` (never `""`, `"NULL"`, `"-"`, `"00:00"`).
-- [ ] Verify `[]` for empty lists and `pagination.totalPages = 0` on an empty result (use a jamaah with no obligations).
-- [ ] Verify `isStale` is a JSON boolean.
+- [x] Verify raw JSON: money/percentage/rate/ID fields are unquoted numbers; IDs are numbers, not strings.
+- [x] Verify all nullable fields emit `null` (never `""`, `"NULL"`, `"-"`, `"00:00"`).
+- [x] Verify `[]` for empty lists and `pagination.totalPages = 0` on an empty result (use a jamaah with no obligations).
+- [x] Verify `isStale` is a JSON boolean.
 
 ### 6.5 Error-envelope and leak checks
-- [ ] Confirm `400` bodies contain `status`, `message`, and `errors` with the offending field.
-- [ ] Confirm `500` bodies contain only `status: "error"` + Indonesian `message`; inspect `logs/api_request_YYYY-MM-DD.log` and PHP `error_log` for the real cause.
-- [ ] Confirm no finance response returns `200` with `status: "failed"`.
+- [x] Confirm `400` bodies contain `status`, `message`, and `errors` with the offending field.
+- [x] Confirm `500` bodies contain only `status: "error"` + Indonesian `message`; inspect `logs/api_request_YYYY-MM-DD.log` and PHP `error_log` for the real cause.
+- [x] Confirm no finance response returns `200` with `status: "failed"`.
 
 ### 6.6 Regression
-- [ ] Re-run `get_my_attendance` with a jamaah cookie (still `200 success`, unchanged shape).
-- [ ] Re-run one hadith/doa proxy action to confirm the new requires/instantiation did not disturb the entrypoint.
-- [ ] Confirm `logs/` still receives entries for the four new actions.
+- [x] Re-run `get_my_attendance` with a jamaah cookie (still `200 success`, unchanged shape).
+- [x] Re-run one hadith/doa proxy action to confirm the new requires/instantiation did not disturb the entrypoint.
+- [x] Confirm `logs/` still receives entries for the four new actions.
 
 ---
 

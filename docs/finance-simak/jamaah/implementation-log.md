@@ -634,3 +634,111 @@ The 401 probe confirms the entrypoint does not fatal on the new requires/instant
 - Phase 5 complete. Phase 5 was the last implementation phase; only Phase 6 verification and Phase 7 handoff remain.
 - No entrypoint behavior changed for existing actions, including `update_user_profile` and the 404 default.
 - No schema change, no SQL, no new write path outside the pre-existing `exchange_rates` cache upsert.
+
+## Phase 6 (6.1–6.6) — Static checks, DB assertions, live HTTP matrix, integrity, regression
+
+**Date:** 2026-12-04
+**Runtime:** PHP 8.2.12 CLI (`C:\xampp\php\php.exe`), XAMPP Apache (`http://localhost/simak_api`), MariaDB 10.4.32, `simak_db`, seeded jamaah `users.id = 43` (`nomor_porsi 1234567890`), admin `users.id = 1`, empty jamaah `users.id = 71`.
+**Scope:** Verification only. No application, controller, schema, or seed change. Temporary HTTP session files, harness scripts, and the outage switch were deleted afterwards.
+
+### Files touched
+
+| File | Change |
+| ---- | ------ |
+| `docs/finance-simak/jamaah/tasks.md` | Sub-phases 6.1–6.6 checked off, including a completion line for the 6.3 matrix. |
+| `docs/finance-simak/jamaah/implementation-log.md` | This report. |
+
+`api/user.php`, both finance controllers, `database/schema.sql`, `database/migrations.sql`, and `database/seeds/finance_jamaah.sql` were not modified.
+
+### 6.1 Static checks — all pass
+
+| Check | Command result |
+| ----- | -------------- |
+| Lint controller | `php -l controllers/JamaahFinanceController.php` → `No syntax errors detected` |
+| Lint service | `php -l controllers/ExchangeRateService.php` → `No syntax errors detected` |
+| Lint entrypoint | `php -l api/user.php` → `No syntax errors detected` |
+| `number_format` | 0 matches |
+| `"Rp"` / `Rp ` literal | 0 matches |
+| trailing `. "0"` | 0 matches |
+| `rtrim` | 1 match, `ExchangeRateService.php:267` — URL base trimming, not money |
+| `(string)` casts | only text fields (`name`, `description`, `category`, `referenceNo`, `status`, `notes`, `fullName`); money uses `toIdrInt()` (int + safe-integer assert) and `toDecimalFloat()`; percentage is `(float)` |
+| `$data['user_id']` | 0 matches. `user_id` appears only in SQL placeholders bound from the session guard (`:764`, `:767`, `:815`, `:1048`, `:1258`). `$data` reads are limited to `previewLimit`, `recentLimit`, `search`, `category`, `status`, `year`, `page`, `perPage`, `base`, `quote`. |
+
+### 6.2 Database assertions (`user_id = 43`) — all match
+
+| Metric | SQL value | API value |
+| ------ | --------- | --------- |
+| `totalObligation` | 58 000 000 | 58 000 000 |
+| verified sum (`totalPaid`) | 37 000 000 | 37 000 000 |
+| verified count | 4 | 4 (`transactionCount`) |
+| pending + rejected sum | 9 000 000 | absent from every paid total |
+| per-obligation verified sums | 10 000 000 / 19 500 000 / 7 500 000 / 0 / 0 (ids 11–15) | identical `paidAmount` values; sum = 37 000 000 |
+| distinct history years | 2025, 2024 | `[2025, 2024]` |
+| derived status counts | 1 paid / 2 partial / 2 unpaid = 5 | 1 / 2 / 2 = 5 (D2 override on id 11) |
+| paid percentage | `ROUND(37000000/58000000*100,1)` = 63.8 | 63.8 |
+| inactive item | obligation 15 on `payment_items.is_active = 0` (`Pembinaan Karu & Safari Wukuf`, 5 500 000) | returned in obligations/preview (BR-09) |
+
+`filteredSummary` values were cross-checked in 6.3 (`status: paid` → 12 500 000/10 000 000/2 500 000/1; `holy_land_payment` → 35 000 000/27 000 000/8 000 000/2). Pending/rejected transactions never reached any paid aggregate.
+
+### 6.3 Live HTTP smoke matrix — 73/73 assertions (main), plus 8/8 stale and 8/8 no-cache
+
+All calls were `POST /simak_api/api/user.php`, JSON body, no query string, no `Authorization`. Sessions were real PHP session files created for users 43, 1, and 71.
+
+| # | Case | Result |
+| - | ---- | ------ |
+| 1 | Summary, no cookie | `401 failed`, Indonesian session message, no `data` |
+| 2 | Summary, admin cookie | `401 failed`, jamaah-only message |
+| 3 | Summary, jamaah, defaults | `200`; totals exactly `58000000/37000000/21000000/63.8/5/1/2/2/2025-04-14`; `jamaah` = 43 / Gilang Mayong Saputra / `batch: null` / `zone: "A"`; 5 preview + 5 recent; `exchangeRate` object |
+| 4 | Summary, `previewLimit: 50` | `400`, `errors.previewLimit` |
+| 5 | Summary, tampered `user_id: 71` | `200` with caller totals only, `jamaah.userId = 43` |
+| 6 | Obligations, defaults | `200`; 7-key `summary` identical to dashboard totals minus `paidPercentage`/`nextDueDate`; `pagination` 1/10/5/1 |
+| 7 | Obligations, `perPage: 2, page: 2` | `400`, `errors.perPage` — matrix row conflicts with §0.2 and contract §5.2 (min 5); 2-page slicing covered by history at `perPage: 5, page: 2` → 3 rows, `totalPages 2`, total 8 |
+| 8 | Obligations, `status: "paid"` | `200`; `summary` unchanged; `filteredSummary.itemCount 1`; one row id 11; filtered 12 500 000/10 000 000/2 500 000 |
+| 9 | Obligations, `category: all` vs `holy_land_payment` | `summary` identical; ids `[12, 13]`; filtered 35 000 000/27 000 000/8 000 000/2 |
+| 10 | Obligations, `perPage: 2` | `400`, `errors.perPage` |
+| 11 | Obligations, `page: 0` | `400`, `errors.page` |
+| 12 | History, defaults | `200`; `totalPaid 37000000`, `transactionCount 4`, last payment 19 500 000 at `2025-03-15T14:22:00+07:00`, years `[2025, 2024]`, total 8 |
+| 13 | History, `search` on a real verified reference | `200`, exactly 1 matching row, `pagination.total 1` |
+| 14 | History, `year: "2024"` | `200`, only the 2024 `pending` row; `summary` and years unchanged |
+| 15 | History, `year: "20xx"` | `400`, `errors.year` |
+| 16 | Exchange rate, `base: "USD"` | `400`, `errors.base` |
+| 17 | Exchange rate, normal | `200`, 7 contract keys in order, `SAR`/`IDR`, numeric `rate 4901.52`, `rateDate`, `fetchedAt` ending `+07:00`, `isStale: false` |
+| 18 | Exchange rate, cached + upstream unreachable | `200`, `isStale: true`, cached rate/rateDate unchanged, `last_refresh_attempt_at` written |
+| 19 | Exchange rate, no cache + upstream unreachable | `500 error`, no `data`, no `errors`, Indonesian message, zero rows created |
+| 20 | Unknown action | `404` with the original `"Endpoint tidak ditemukan atau Action salah."` |
+
+Outage simulation note: Apache `SetEnv HTTPS_PROXY=…` was visible to PHP's `getenv()` (SAPI fallback) but **not** honoured by libcurl, which reads the CRT environment. The working, request-scoped switch was a temporary `api/.htaccess` with `php_value auto_prepend_file` pointing at a temporary file that called `putenv('HTTPS_PROXY=http://127.0.0.1:1')`; PHP restores `putenv` at request shutdown. Settings, prepend file, probes, harness scripts, and session files were all removed afterwards.
+
+### 6.4 Payload integrity — all pass
+
+| Check | Evidence |
+| ----- | -------- |
+| Money/ID numbers unquoted | raw `"totalObligation":58000000`, `"totalPaid":37000000`, `"userId":43`, `"id":…`; no `"…":"` on money/ID fields |
+| Percentage/rate numeric | `"paidPercentage":63.8`, `"rate":4901.52` unquoted |
+| Nullable fields | `"dueDate":null` (obligation 13), `"lastPaymentAt":null` (unpaid rows), IDR transactions emit `"originalCurrency":null`, `"exchangeRate":null`, `"exchangeRateDate":null` |
+| No placeholders | no `""`, `"NULL"`, `"-"`, `"00:00"` in nullable fields |
+| Empty lists | jamaah 71: obligations `"items":[]`, `total 0`, `totalPages 0`; history `"items":[]`, `"years":[]`, `"lastPayment":null`, `totalPages 0` |
+| `isStale` boolean | raw `"isStale":false` and `"isStale":true` (no quotes) |
+
+### 6.5 Error envelope and leak checks — all pass
+
+- 6 `400` responses checked: each has `status: "failed"`, an Indonesian `message`, a non-empty `errors` object naming the offending field, and no `data`.
+- 12 `200` responses checked: all `status: "success"`; no finance response returns `200` with `status: "failed"`.
+- The `500` body contains only `status: "error"` and the generic Indonesian message — no `data`, no `errors`, no SQL/PDO/table/stack text.
+- The real cause was captured server-side only: Apache `error.log` shows `Exchange rate request failed: Failed to connect to 127.0.0.1 port 1 …` for the simulated outage.
+
+### 6.6 Regression — all pass
+
+| Check | Result |
+| ----- | ------ |
+| `get_my_attendance` with jamaah cookie | `200 success`, `"Riwayat absensi berhasil diambil."`, data is a list with the unchanged row keys `id, eventId, eventName, eventDate, checkInTime, status` |
+| Doa proxy action (`get_doa_categories`) | `200 success` — new requires/instantiation did not disturb the entrypoint |
+| Request log | the log bytes appended during the run contain all four finance actions (`get_my_finance_summary`, `get_my_payment_obligations`, `get_my_payment_history`, `get_exchange_rate`) |
+
+### State after this batch
+
+- Finance tables unchanged: 5 items / 5 obligations / 8 transactions / 1 rate.
+- Seed rate row restored exactly: `id 12`, `SAR`/`IDR`, `4901.5200`, `rate_date 2026-12-03`, `source frankfurter`, `fetched_at` refreshed, `last_refresh_attempt_at NULL`; a post-restore call returns `isStale: false`.
+- Protected `CHECKSUM TABLE` identical to the Phase 1.5 baseline: `users` 4201796024, `keberangkatan` 2731923509, `attendances` 402448775, `events` 1814920635, `landing_sections` 3603662873, `app_settings` 2010996451.
+- No temporary script, cookie jar, prepend file, `.htaccess`, or scratch session left in the repository or `C:\xampp\tmp`; `git status` shows only the two tracking docs.
+- Phase 6 complete. Only Phase 7 (handoff and acceptance checklist) remains.
