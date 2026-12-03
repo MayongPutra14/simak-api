@@ -121,30 +121,30 @@ Do not invent a `users.kloter` column and do not filter obligations by `payment_
 ## Phase 2 — Exchange-rate service (`SAR` → `IDR`)
 
 ### 2.1 Create the service skeleton
-- [ ] Create `controllers/ExchangeRateService.php` following the `controllers/AttendanceRecapService.php` style (plain class, constructor receives `$conn`, `require_once` the auth helper only if needed).
-- [ ] Define constants: source label `frankfurter`, API base `https://api.frankfurter.dev/v2`, supported pair `SAR`/`IDR`, TTL 24 hours, refresh backoff 10 minutes, cURL connect timeout 3s, total timeout 5s.
-- [ ] Expose only two public entry points: a pair-support check and a snapshot getter; keep HTTP/cache helpers private.
+- [x] Create `controllers/ExchangeRateService.php` following the `controllers/AttendanceRecapService.php` style (plain class, constructor receives `$conn`, `require_once` the auth helper only if needed).
+- [x] Define constants: source label `frankfurter`, API base `https://api.frankfurter.dev/v2`, supported pair `SAR`/`IDR`, TTL 24 hours, refresh backoff 10 minutes, cURL connect timeout 3s, total timeout 5s.
+- [x] Expose only two public entry points: a pair-support check and a snapshot getter; keep HTTP/cache helpers private.
 - **Output:** `controllers/ExchangeRateService.php` with no hardcoded rate value and no credentials (Frankfurter needs none).
 
 ### 2.2 Parse the upstream response
-- [ ] Target `GET /rates?base=SAR&quotes=IDR`; the v2 response is an array of one object containing `date`, `base`, `quote`, `rate` (planning probe on 2026-12-03 returned `SAR → IDR` ≈ `4901.52`; never hardcode this number).
-- [ ] Validate: HTTP 2xx, JSON decodes, array non-empty, `base`/`quote` match, `rate` is finite and > 0, `date` matches `YYYY-MM-DD`.
-- [ ] On any invalid payload, treat it as an upstream failure: log to `error_log`, never invent a rate (FR-56).
+- [x] Target `GET /rates?base=SAR&quotes=IDR`; the v2 response is an array of one object containing `date`, `base`, `quote`, `rate` (planning probe on 2026-12-03 returned `SAR → IDR` ≈ `4901.52`; never hardcode this number).
+- [x] Validate: HTTP 2xx, JSON decodes, array non-empty, `base`/`quote` match, `rate` is finite and > 0, `date` matches `YYYY-MM-DD`.
+- [x] On any invalid payload, treat it as an upstream failure: log to `error_log`, never invent a rate (FR-56).
 - **Output:** parser that accepts only a verified pair/rate or fails closed.
 
 ### 2.3 Implement cache read/write and staleness
-- [ ] Read the newest `exchange_rates` row for the pair (`rate_date` DESC, `id` DESC).
-- [ ] Freshness: `fetched_at` within 24 hours → return cached, `isStale = false`, no upstream call.
-- [ ] Stale/missing: attempt one upstream refresh, upsert by `(base_currency, quote_currency, rate_date)`, update `fetched_at` / `last_refresh_attempt_at`, return fresh (`isStale = false`).
-- [ ] Refresh failure with a cached row → return the cached snapshot with `isStale = true` and update `last_refresh_attempt_at`; suppress retries until the 10-minute backoff expires.
-- [ ] Refresh failure with no cached row → return `null`; never fabricate.
-- [ ] Format: `rate` as `float` (max 4 decimals), `rateDate` as `YYYY-MM-DD`, `fetchedAt` as ISO-8601 `+07:00`, `source` from the row.
+- [x] Read the newest `exchange_rates` row for the pair (`rate_date` DESC, `id` DESC).
+- [x] Freshness: `fetched_at` within 24 hours → return cached, `isStale = false`, no upstream call.
+- [x] Stale/missing: attempt one upstream refresh, upsert by `(base_currency, quote_currency, rate_date)`, update `fetched_at` / `last_refresh_attempt_at`, return fresh (`isStale = false`).
+- [x] Refresh failure with a cached row → return the cached snapshot with `isStale = true` and update `last_refresh_attempt_at`; suppress retries until the 10-minute backoff expires.
+- [x] Refresh failure with no cached row → return `null`; never fabricate.
+- [x] Format: `rate` as `float` (max 4 decimals), `rateDate` as `YYYY-MM-DD`, `fetchedAt` as ISO-8601 `+07:00`, `source` from the row.
 - **Output:** documented 4-case matrix implemented: fresh hit, refresh success, stale-with-cache, no-cache failure.
 
 ### 2.4 Verify the service in isolation
-- [ ] Run a one-off local script or temporary route (removed afterwards) to print the cached snapshot, confirming numeric `rate` and `+07:00` timestamp.
-- [ ] Simulate upstream failure by temporarily pointing the API base at an unreachable host with a cache present → `isStale = true`, rate unchanged.
-- [ ] Delete the cache row and keep upstream unreachable → `null`, no exception leak.
+- [x] Run a one-off local script or temporary route (removed afterwards) to print the cached snapshot, confirming numeric `rate` and `+07:00` timestamp.
+- [x] Simulate upstream failure by temporarily pointing the API base at an unreachable host with a cache present → `isStale = true`, rate unchanged.
+- [x] Delete the cache row and keep upstream unreachable → `null`, no exception leak.
 - **Output:** evidence for all four cases; revert temporary changes.
 
 ---

@@ -152,3 +152,93 @@ Per-obligation verified sums: 10 000 000 + 5 000 000 + 19 500 000 + 2 500 000 = 
 ### Production apply note
 
 Do not run this seed in production. It is a local verification fixture bound to `nomor_porsi = '1234567890'`; the four finance tables are schema-only in production until real data is imported.
+
+## Phase 2 — Exchange-rate service (`SAR` → `IDR`)
+
+**Date:** 2026-12-03
+**Runtime:** PHP 8.2.12 CLI (`C:\xampp\php\php.exe`), MariaDB 10.4.32, `simak_db`.
+**Scope:** `controllers/ExchangeRateService.php` only. No schema change, no entrypoint/controller edits, no writes outside `exchange_rates`.
+
+### Files touched
+
+| File | Change |
+| ---- | ------ |
+| `controllers/ExchangeRateService.php` | Created. Plain class, `$conn` constructor, two public methods, private HTTP/cache helpers. |
+| `docs/finance-simak/jamaah/tasks.md` | Sub-phases 2.1–2.4 checked off. |
+
+### Public surface
+
+```php
+public function __construct($dbConnection)
+public function isPairSupported($base, $quote): bool
+public function getSnapshot($base = 'SAR', $quote = 'IDR')   // array|null
+```
+
+`getSnapshot()` returns exactly the contract §5.4 shape, or `null`:
+
+```php
+[
+  'base'      => 'SAR',                        // string
+  'quote'     => 'IDR',                        // string
+  'rate'      => 4901.52,                      // float, round(..., 4)
+  'rateDate'  => '2026-12-03',                 // YYYY-MM-DD
+  'source'    => 'frankfurter',                // from the stored row
+  'fetchedAt' => '2026-12-03T21:18:55+07:00',  // ISO-8601, Asia/Jakarta
+  'isStale'   => false,                        // bool
+]
+```
+
+Everything else is `private`: `readCachedRate()`, `isRefreshBackedOff()`, `storeRate()`, `markRefreshAttempt()`, `fetchUpstreamRate()`, `parseUpstreamPayload()`, `prepareSession()`, `formatSnapshot()`, `formatTimestamp()`, `isValidDate()`, `normalizeCurrency()`.
+
+### Constants
+
+| Constant | Value |
+| -------- | ----- |
+| `SOURCE` | `frankfurter` |
+| `API_BASE` / `API_PATH` | `https://api.frankfurter.dev/v2` / `/rates` (called as `/rates?base=SAR&quotes=IDR`) |
+| `BASE_CURRENCY` / `QUOTE_CURRENCY` | `SAR` / `IDR` |
+| `CACHE_TTL_SECONDS` | `86400` (24 h) |
+| `REFRESH_BACKOFF_SECONDS` | `600` (10 min) |
+| `CONNECT_TIMEOUT_SECONDS` / `TOTAL_TIMEOUT_SECONDS` | `3` / `5` |
+| `TIMEZONE` | `Asia/Jakarta` (`+07:00`) |
+
+No rate literal exists in the file. `prepareSession()` sets `SET time_zone = '+07:00'`; cache age and backoff are computed with `TIMESTAMPDIFF` so PHP and MariaDB cannot disagree.
+
+### Fail-closed validation (2.2)
+
+Accepted only when all hold: cURL transport clean, HTTP 2xx, JSON decodes to a non-empty array, entry `base`/`quote` match the requested pair, `rate` is numeric, finite and `> 0`, `date` is a real `YYYY-MM-DD` (`checkdate`). Every rejection logs to `error_log` and returns `null`; the payload is never partially trusted.
+
+### Cache matrix (2.3)
+
+| Condition | Behaviour |
+| --------- | --------- |
+| `fetched_at` age ≤ 24 h | return cached snapshot, `isStale = false`, no HTTP call |
+| stale/missing cache | one upstream call; upsert on `uq_pair_date`; `fetched_at` + `last_refresh_attempt_at` = `NOW()`; `isStale = false` |
+| stale cache + upstream failure | cache served with `isStale = true`, row's `last_refresh_attempt_at` updated |
+| failure inside 10-min backoff | cache served with `isStale = true`, no upstream call |
+| no cache + upstream failure | `null` (no fabricated rate) |
+| any unexpected exception | logged, cached value if available, otherwise `null` |
+
+### 2.4 Verification results
+
+`php -l controllers/ExchangeRateService.php` → `No syntax errors detected`.
+
+Temporary CLI script (`%TEMP%\opencode\verify_exchange_rate.php`, deleted after the run) exercised every path against `simak_db`. The script redirected the HTTP base by reflection on the private `$apiBase` property (no public setter; production stays on `API_BASE`).
+
+| Case | Procedure | Result |
+| ---- | --------- | ------ |
+| 1. Fresh hit | upstream pointed at `http://127.0.0.1:1/v2`, cache fresh | `rate = 4901.52`, `isStale = false`, `fetchedAt = 2026-12-03T19:02:31+07:00`, DB row unchanged → no network call |
+| 2. Refresh success | `fetched_at = NOW() - 25 HOUR`, real API | `rate = 4906` (live, was `4901.5200`), `rateDate = 2026-12-03`, `isStale = false`, `ageSeconds = 0`, 0.51 s, `last_refresh_attempt_at` set |
+| 3. Stale + failure | cached `4901.5200` aged 25 h, unreachable host | `rate = 4901.52` unchanged, `isStale = true`, `last_refresh_attempt_at` written |
+| 3b. Backoff | real API restored immediately after case 3 | `rate = 4901.52`, `isStale = true`, no refresh (upstream `~4906`) |
+| 4. No cache + failure | row deleted, unreachable host | `null`, 0 rows, no exception |
+| Guard | `getSnapshot('USD', 'IDR')`, `isPairSupported()` | `null`, `true` for `SAR/IDR`, `false` for `USD/IDR` |
+
+Script summary: 6/6 passed. `curl` connect failures logged as `Exchange rate request failed: …`; no stack trace or SQL text reached the caller.
+
+### State after this batch
+
+- Seed re-applied: `exchange_rates` = `SAR`/`IDR`, `4901.5200`, `rate_date 2026-12-03`, `fetched_at` refreshed, `last_refresh_attempt_at = NULL`.
+- Finance tables: 5 items / 5 obligations / 8 transactions (Phase 1.5 seed intact).
+- Protected table `CHECKSUM TABLE` unchanged from the Phase 1.5 baseline (`users`, `keberangkatan`, `attendances`, `events`, `landing_sections`, `app_settings`).
+- Temporary CLI script removed; no test route or debug code left in the service.
