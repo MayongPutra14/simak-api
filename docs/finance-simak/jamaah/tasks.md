@@ -102,18 +102,18 @@ Do not invent a `users.kloter` column and do not filter obligations by `payment_
 - **Output:** successful import output; record the four table names and the five foreign keys in the PR notes.
 
 ### 1.5 Create deterministic seed data
-- [ ] Create `database/seeds/finance_jamaah.sql` (new `database/seeds/` folder).
-- [ ] Bind the seed to one existing jamaah resolved at runtime (for example by `users.nomor_porsi` placeholder), never a hardcoded user id.
-- [ ] Insert five payment items: four active across both categories plus one inactive item to prove BR-09 (inactive items keep obligations/history).
-- [ ] Insert five obligations for the seeded jamaah with a mix of `paid`, `partial`, `unpaid`, one null `due_date`, and one manual-override case (`status = 'paid'` + `status_note` while `remainingAmount > 0`) if D2 is approved.
-- [ ] Insert eight transactions: four `verified`, two `pending`, one `rejected`, one older-year `pending`; include one SAR transaction with `original_currency`, `original_amount`, `exchange_rate`, and `exchange_rate_date`, and one with `recorded_by` set to an existing admin.
-- [ ] Insert one `SAR`/`IDR` row in `exchange_rates` (rate around 4900, `source = 'frankfurter'`, `rate_date` = seed date) so the endpoint works before any network call.
-- [ ] Make every insert idempotent (unique keys + upsert or guarded inserts) and add a commented teardown block that deletes only seeded `reference_no`/item values.
+- [x] Create `database/seeds/finance_jamaah.sql` (new `database/seeds/` folder).
+- [x] Bind the seed to one existing jamaah resolved at runtime (for example by `users.nomor_porsi` placeholder), never a hardcoded user id.
+- [x] Insert five payment items: four active across both categories plus one inactive item to prove BR-09 (inactive items keep obligations/history).
+- [x] Insert five obligations for the seeded jamaah with a mix of `paid`, `partial`, `unpaid`, one null `due_date`, and one manual-override case (`status = 'paid'` + `status_note` while `remainingAmount > 0`) if D2 is approved.
+- [x] Insert eight transactions: four `verified`, two `pending`, one `rejected`, one older-year `pending`; include one SAR transaction with `original_currency`, `original_amount`, `exchange_rate`, and `exchange_rate_date`, and one with `recorded_by` set to an existing admin.
+- [x] Insert one `SAR`/`IDR` row in `exchange_rates` (rate around 4900, `source = 'frankfurter'`, `rate_date` = seed date) so the endpoint works before any network call.
+- [x] Make every insert idempotent (unique keys + upsert or guarded inserts) and add a commented teardown block that deletes only seeded `reference_no`/item values.
 - **Output:** seed expectations table for verification: `totalObligation = 58000000`, `totalPaid = 37000000`, `totalOutstanding = 21000000`, `paidPercentage = 63.8`, `totalItems = 5`, `paidItems = 1`, `partialItems = 2`, `unpaidItems = 2`, `nextDueDate = 2025-04-14`, verified transaction count `4`, last payment `19500000` on `2025-03-15`, history years `[2025, 2024]`. Re-running the seed must not duplicate rows.
 
 ### 1.6 Prove seed isolation
-- [ ] Confirm the seed does not create users, zones, or obligations for every jamaah.
-- [ ] Run the teardown block, confirm the finance tables are empty, then re-run the seed and confirm the expectations table again.
+- [x] Confirm the seed does not create users, zones, or obligations for every jamaah.
+- [x] Run the teardown block, confirm the finance tables are empty, then re-run the seed and confirm the expectations table again.
 - **Output:** verified repeatable seed with no side effects on `users`, `keberangkatan`, or attendance tables.
 
 ---

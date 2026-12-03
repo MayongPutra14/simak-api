@@ -4,7 +4,7 @@
 
 **Date:** 2026-12-03
 **Runtime:** MariaDB 10.4.32 (`xampp/mysql/bin/mysql.exe`), `localhost:3306`, database `simak_db`.
-**Scope:** Database only. No PHP/controller/routing changes. Phase 1.5 (seed) and 1.6 (seed isolation) not executed.
+**Scope:** Database only. No PHP/controller/routing changes. Phase 1.5 (seed) and 1.6 (seed isolation) were executed in a follow-up batch — see the next section.
 
 ### Files touched
 
@@ -79,4 +79,76 @@ Run `database/migrations.sql` once against `simak_db`. It only creates the 4 new
 
 ### Local state after this batch
 
-Finance tables exist and are empty, ready for Phase 1.5 seed data (`database/seeds/finance_jamaah.sql`).
+Finance tables exist and are populated with the deterministic seed. Ready for Phase 2–4 verification.
+
+## Phase 1.5–1.6 — Deterministic seed data and seed isolation
+
+**Date:** 2026-12-03
+**Runtime:** MariaDB 10.4.32, `localhost:3306`, database `simak_db`, applied with `mysql.exe --default-character-set=utf8mb4`.
+**Scope:** Database only. No PHP/controller/routing changes. No schema change.
+
+### Files touched
+
+| File | Change |
+| ---- | ------ |
+| `database/seeds/finance_jamaah.sql` | Created. Idempotent seed + commented teardown + read-only self-check queries. |
+| `docs/finance-simak/jamaah/tasks.md` | Sub-phases 1.5 and 1.6 checked off. |
+
+### Target identity resolution (no hardcoded ids, no user creation)
+
+| Placeholder | Resolution | Local result |
+| ----------- | ---------- | ------------ |
+| Seed jamaah | `SELECT id FROM users WHERE nomor_porsi = '1234567890' AND role = 'user' ORDER BY id LIMIT 1` | `users.id = 43` (Gilang Mayong Saputra) |
+| `payment_transactions.recorded_by` | `SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1` | `users.id = 1` (Admin) |
+
+Every insert is `INSERT ... SELECT` joined to `users`/`payment_items`, so an unresolvable jamaah inserts nothing instead of dangling rows. The seed never writes to `users`, `keberangkatan`, `attendances`, `events`, `landing_sections`, or `app_settings`.
+
+### Seed contents
+
+| Table | Rows | Detail |
+| ----- | ---- | ------ |
+| `payment_items` | 5 | 4 active (2 `pilgrim_payment`, 2 `holy_land_payment`) + 1 inactive `pilgrim_payment` (`Pembinaan Karu & Safari Wukuf`, `is_active = 0`) for BR-09 |
+| `user_payment_obligations` | 5 | O1 override `paid` + `status_note` (D2, remaining 2 500 000); O2 `partial` 19 500 000/25 000 000; O3 `partial` 7 500 000/10 000 000 with `due_date = NULL`; O4 `unpaid`; O5 `unpaid` on the inactive item |
+| `payment_transactions` | 8 | 4 `verified` (10 000 000; 5 000 000 SAR; 19 500 000; 2 500 000), 2 `pending` (2025), 1 `rejected`, 1 `pending` (2024). One SAR row (`original_amount = 1020.41`, `exchange_rate = 4900.0000`, `exchange_rate_date = 2025-02-10`), one row with `recorded_by = 1` |
+| `exchange_rates` | 1 | `SAR`/`IDR`, `rate = 4901.5200`, `rate_date = 2026-12-03`, `source = 'frankfurter'`, `fetched_at = NOW()` |
+
+Idempotency: items guarded by `WHERE NOT EXISTS (name)`, obligations rely on `uq_user_item`, transactions on `uq_reference`, the rate on `uq_pair_date` — all with `ON DUPLICATE KEY UPDATE`.
+
+### Verified SQL totals (seed active, `user_id = 43`)
+
+| Expectation | Expected | Verified |
+| ----------- | -------- | -------- |
+| `totalObligation` | 58 000 000 | 58 000 000 |
+| `totalPaid` (verified only) | 37 000 000 | 37 000 000 |
+| `totalOutstanding` | 21 000 000 | 21 000 000 |
+| `paidPercentage` | 63.8 | 63.8 |
+| `totalItems` | 5 | 5 |
+| `paidItems` / `partialItems` / `unpaidItems` | 1 / 2 / 2 | 1 / 2 / 2 (after D2 override) |
+| `nextDueDate` | 2025-04-14 | 2025-04-14 |
+| Verified transaction count | 4 | 4 |
+| Last payment | 19 500 000 on 2025-03-15 | 19 500 000 on 2025-03-15 14:22:00 |
+| History years | `[2025, 2024]` | `[2025, 2024]` |
+| Transaction status counts | 4 verified / 2 pending 2025 + 1 pending 2024 / 1 rejected | 4 / 3 / 1 |
+
+Per-obligation verified sums: 10 000 000 + 5 000 000 + 19 500 000 + 2 500 000 = 37 000 000 (equals `totalPaid`).
+
+### 1.6 Isolation evidence
+
+| Check | Result |
+| ----- | ------ |
+| Protected table row counts before vs after seed | Unchanged: `users` 180, `keberangkatan` 179, `attendances` 1, `events` 14, `landing_sections` 7, `app_settings` 1 |
+| Protected table `CHECKSUM TABLE` before vs after | Identical for all 6 tables (`users` 4201796024, `keberangkatan` 2731923509, `attendances` 402448775, `events` 1814920635, `landing_sections` 3603662873, `app_settings` 2010996451) |
+| Distinct jamaah with obligations / transactions | 1 / 1 |
+| Obligations for any other jamaah | 0 |
+| Users or zones created by the seed | 0 |
+| Re-run seed without teardown | Counts stay 5 items / 5 obligations / 8 transactions / 1 rate; totals unchanged |
+| Teardown block | All 4 finance tables return 0 rows |
+| Re-seed after teardown | Counts and all expectations above reproduced exactly |
+
+### Local state after this batch
+
+`database/seeds/finance_jamaah.sql` is left applied (seed active: 5 items, 5 obligations, 8 transactions, 1 rate) for Phase 2–4 testing. MySQL-generated ids differ from comments in the file; the seed always resolves them by name/reference at runtime.
+
+### Production apply note
+
+Do not run this seed in production. It is a local verification fixture bound to `nomor_porsi = '1234567890'`; the four finance tables are schema-only in production until real data is imported.
