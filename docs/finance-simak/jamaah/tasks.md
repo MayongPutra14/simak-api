@@ -240,16 +240,16 @@ Do not invent a `users.kloter` column and do not filter obligations by `payment_
 ## Phase 5 — Wiring into the user entrypoint
 
 ### 5.1 Register the controller and actions
-- [ ] Edit `api/user.php`: add `require_once __DIR__ . '/../controllers/ExchangeRateService.php'` and the new controller, then instantiate it after the existing `UserController`.
-- [ ] Add four `case` blocks inside the existing `switch ($action)`: `get_my_finance_summary`, `get_my_payment_obligations`, `get_my_payment_history`, `get_exchange_rate` (snake_case, no query string, JSON body).
-- [ ] Do not rename, reorder, or alter existing cases; keep the `default` 404 branch intact.
-- [ ] Leave CORS, logger, and session bootstrap untouched.
+- [x] Edit `api/user.php`: add `require_once __DIR__ . '/../controllers/ExchangeRateService.php'` and the new controller, then instantiate it after the existing `UserController`.
+- [x] Add four `case` blocks inside the existing `switch ($action)`: `get_my_finance_summary`, `get_my_payment_obligations`, `get_my_payment_history`, `get_exchange_rate` (snake_case, no query string, JSON body).
+- [x] Do not rename, reorder, or alter existing cases; keep the `default` 404 branch intact.
+- [x] Leave CORS, logger, and session bootstrap untouched.
 - **Output:** `api/user.php` routes all four actions and no other endpoint changes behavior.
 
 ### 5.2 Guard against accidental scope creep
-- [ ] Confirm `api/admin.php` and `api/leader.php` receive no finance routes.
-- [ ] Confirm no write path (insert/update/delete) exists in the finance controller outside the `exchange_rates` cache upsert.
-- [ ] Confirm the known-broken `update_user_profile` case is untouched.
+- [x] Confirm `api/admin.php` and `api/leader.php` receive no finance routes.
+- [x] Confirm no write path (insert/update/delete) exists in the finance controller outside the `exchange_rates` cache upsert.
+- [x] Confirm the known-broken `update_user_profile` case is untouched.
 - **Output:** diff limited to the finance files, `api/user.php`, and `database/`.
 
 ---

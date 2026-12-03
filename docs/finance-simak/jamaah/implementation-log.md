@@ -581,3 +581,56 @@ The seed cache row (`SAR`/`IDR` `4901.5200`, `rate_date 2026-12-03`) was restore
 - Protected `CHECKSUM TABLE` values identical to the Phase 1.5 baseline (`users` 4201796024, `keberangkatan` 2731923509, `attendances` 402448775, `events` 1814920635, `landing_sections` 3603662873, `app_settings` 2010996451).
 - `api/user.php`, `api/admin.php`, `api/leader.php`, `UserController.php` untouched; Phase 5 wiring still pending.
 - Temporary verification scripts removed; no debug route or debug code left in the repository.
+
+## Phase 5 (5.1–5.2) — Entrypoint wiring and scope-boundary verification
+
+**Date:** 2026-12-04
+**Runtime:** PHP 8.2.12 CLI (`C:\xampp\php\php.exe`), XAMPP Apache (`http://localhost/simak_api`), MariaDB 10.4.32, `simak_db`.
+**Scope:** `api/user.php` only (plus tracking docs). No controller, schema, `database/`, `api/admin.php`, `api/leader.php`, `AdminController`, `LeaderController`, or `UserController` change.
+
+### Files touched
+
+| File | Change |
+| ---- | ------ |
+| `api/user.php` | +20 / −0. Two `require_once` lines, one controller instantiation, four router cases. |
+| `docs/finance-simak/jamaah/tasks.md` | Sub-phases 5.1 and 5.2 checked off. |
+
+### 5.1 Wiring
+
+| Location | Addition |
+| -------- | -------- |
+| Requires (after `UserController.php`) | `require_once __DIR__ . '/../controllers/ExchangeRateService.php'` and `require_once __DIR__ . '/../controllers/JamaahFinanceController.php'` |
+| Instantiation (after `$userController`) | `$jamaahFinanceController = new JamaahFinanceController($conn);` |
+| Router (after `get_doa_by_category`, before `default`) | `get_my_finance_summary` → `getMyFinanceSummary`, `get_my_payment_obligations` → `getMyPaymentObligations`, `get_my_payment_history` → `getMyPaymentHistory`, `get_exchange_rate` → `getExchangeRate`, each passing `$requestData` and `break`ing |
+
+The four cases were appended at the end of the existing `switch ($action)` so the original case order stays byte-identical. CORS headers, `logIncomingRequest()`, `api/auth.php`, the `$conn` guard, JSON/form payload parsing, and the `?action=` / body resolution are unchanged. The finance section carries a one-line comment marking the actions read-only and `user`-role-only.
+
+`git diff api/user.php` is strictly additive: 3 hunks, 20 insertions, 0 deletions, no reordered or removed lines.
+
+### 5.2 Scope boundaries
+
+| Check | Result |
+| ----- | ------ |
+| Finance routes in `api/admin.php` / `api/leader.php` | None (grep for the four action names + `finance`: no matches) |
+| Write statements in `controllers/JamaahFinanceController.php` | None (grep for `INSERT/UPDATE/DELETE/REPLACE/CREATE/DROP/ALTER/TRUNCATE`: 0 matches) |
+| Only permitted write path | `controllers/ExchangeRateService.php`: `INSERT INTO exchange_rates … ON DUPLICATE KEY UPDATE` (line 224) and `UPDATE exchange_rates SET last_refresh_attempt_at` (line 250) — cache upsert/backoff only |
+| `update_user_profile` case | Unchanged; still delegates to the (still undefined) `$adminController` as documented in `AGENTS.md` |
+| `default` 404 branch | Unchanged |
+| Protected tables / files | Untouched; `git status` shows only `api/user.php` and `docs/finance-simak/jamaah/tasks.md` modified |
+
+### Verification
+
+| Check | Command | Result |
+| ----- | ------- | ------ |
+| Lint | `"C:/xampp/php/php.exe" -l api/user.php` | `No syntax errors detected in api/user.php` |
+| Additive diff | `git diff -- api/user.php` / `--numstat` | `20 0 api/user.php`; additions only |
+| Unknown action regression | `POST user.php` `{"action":"nonexistent_probe"}` | `404` + existing `"Endpoint tidak ditemukan atau Action salah."` |
+| Four new routes resolve | `POST user.php` each action, no cookie | All four `401` + `"Sesi login tidak valid, silakan login kembali."` (router reaches the finance controller; the guard answers before any query) |
+
+The 401 probe confirms the entrypoint does not fatal on the new requires/instantiation and that routing reaches `JamaahFinanceController`. Authenticated payload assertions belong to Phase 6 (HTTP smoke matrix §6.3).
+
+### State after this batch
+
+- Phase 5 complete. Phase 5 was the last implementation phase; only Phase 6 verification and Phase 7 handoff remain.
+- No entrypoint behavior changed for existing actions, including `update_user_profile` and the 404 default.
+- No schema change, no SQL, no new write path outside the pre-existing `exchange_rates` cache upsert.
