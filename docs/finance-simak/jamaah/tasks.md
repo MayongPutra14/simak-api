@@ -152,23 +152,23 @@ Do not invent a `users.kloter` column and do not filter obligations by `payment_
 ## Phase 3 — Shared request, session, response, and row-normalization layer
 
 ### 3.1 Create the controller skeleton and response helper
-- [ ] Create `controllers/JamaahFinanceController.php` with a constructor receiving the PDO connection, matching the `UserController` pattern.
-- [ ] Add a private `respond()` helper supporting `200 success`, `400 failed` (+`errors`), `401 failed`, `500 error`; include `data` only for `200`, never send `data` on errors (contract §3).
-- [ ] Ensure JSON output uses `JSON_UNESCAPED_UNICODE`/`JSON_UNESCAPED_SLASHES` and does not leak SQL, stack traces, or column names on `500`.
+- [x] Create `controllers/JamaahFinanceController.php` with a constructor receiving the PDO connection, matching the `UserController` pattern.
+- [x] Add a private `respond()` helper supporting `200 success`, `400 failed` (+`errors`), `401 failed`, `500 error`; include `data` only for `200`, never send `data` on errors (contract §3).
+- [x] Ensure JSON output uses `JSON_UNESCAPED_UNICODE`/`JSON_UNESCAPED_SLASHES` and does not leak SQL, stack traces, or column names on `500`.
 - **Output:** helper behavior matches contract §3, including the intentional difference from the legacy `200 + failed` attendance style.
 
 ### 3.2 Enforce session and role
-- [ ] Add a private guard that calls `getAuthenticatedUser($this->conn)` from `api/auth.php`.
-- [ ] No session / expired / unknown user → `401 failed` with an Indonesian message.
-- [ ] Session role other than `user` → `401 failed` (admin/leader must not read finance data through this file).
-- [ ] Run the guard before reading any payload field; use `$authUser['id']` for every query and never `$data['user_id']`.
+- [x] Add a private guard that calls `getAuthenticatedUser($this->conn)` from `api/auth.php`.
+- [x] No session / expired / unknown user → `401 failed` with an Indonesian message.
+- [x] Session role other than `user` → `401 failed` (admin/leader must not read finance data through this file).
+- [x] Run the guard before reading any payload field; use `$authUser['id']` for every query and never `$data['user_id']`.
 - **Output:** all four actions reject unauthenticated and non-jamaah callers with `401`, never `200`.
 
 ### 3.3 Add strict input validators
-- [ ] Implement reusable validators for bounded integers, trimmed search, enums, 4-digit year, and pagination per the matrix in §0.2.
-- [ ] Treat omitted vs empty string consistently: omitted/`""` means the default; `"all"` means no filter.
-- [ ] Collect the first offending field per request into `errors` and return `400` without partial data.
-- [ ] Ignore any `user_id`, `obligation_id`, or reference filter supplied in the body (D6).
+- [x] Implement reusable validators for bounded integers, trimmed search, enums, 4-digit year, and pagination per the matrix in §0.2.
+- [x] Treat omitted vs empty string consistently: omitted/`""` means the default; `"all"` means no filter.
+- [x] Collect the first offending field per request into `errors` and return `400` without partial data.
+- [x] Ignore any `user_id`, `obligation_id`, or reference filter supplied in the body (D6).
 - **Output:** single validation path used by all four actions; no action reads raw payload values without validation.
 
 ### 3.4 Implement the obligation fetch + normalizer

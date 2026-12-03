@@ -242,3 +242,89 @@ Script summary: 6/6 passed. `curl` connect failures logged as `Exchange rate req
 - Finance tables: 5 items / 5 obligations / 8 transactions (Phase 1.5 seed intact).
 - Protected table `CHECKSUM TABLE` unchanged from the Phase 1.5 baseline (`users`, `keberangkatan`, `attendances`, `events`, `landing_sections`, `app_settings`).
 - Temporary CLI script removed; no test route or debug code left in the service.
+
+## Phase 3 Batch A (3.1–3.3) — Controller skeleton, response envelope, guard, validators
+
+**Date:** 2026-12-03
+**Runtime:** PHP 8.2.12 CLI, MariaDB 10.4.32, `simak_db`.
+**Scope:** `controllers/JamaahFinanceController.php` only. No entrypoint wiring (Phase 5), no schema change, no DB writes.
+
+### Files touched
+
+| File | Change |
+| ---- | ------ |
+| `controllers/JamaahFinanceController.php` | Created. Constructor + private `respond()`, `respondServerError()`, `requireJamaahSession()`, seven validators. No public action methods yet (Phase 4). |
+| `docs/finance-simak/jamaah/tasks.md` | Sub-phases 3.1–3.3 checked off. |
+
+### Class surface
+
+```php
+public function __construct($dbConnection)
+```
+
+`require_once __DIR__ . '/../api/auth.php'` is the only include. Everything else is `private`:
+
+```php
+respond($statusCode, $statusText, $message, $data = null, $errors = null)   // echoes JSON + exit
+respondServerError($context, Throwable $exception)                          // logs, then generic 500
+requireJamaahSession()                                                      // array{id,nama_lengkap,role,zona}
+collectError(&$errors, $field, $message)                                    // first error wins
+validateBoundedInt($data, $field, $default, $min, $max, $message, &$errors)
+validateSearch($data, &$errors)                                             // string, trimmed
+validateEnum($data, $field, array $allowed, $default, $message, &$errors)
+validateYear($data, &$errors)                                               // 'all' | int 1900–2100
+validatePagination($data, &$errors)                                         // ['page','perPage']
+validateSummaryLimits($data, &$errors)                                      // ['previewLimit','recentLimit']
+validateCurrencyPair($data, &$errors)                                       // ['base','quote']
+```
+
+### Response envelope (3.1)
+
+`respond()` emits `status` + `message` always; `data` only on `200` (never null, `[]` when empty); `errors` only on `400`; `401`/`500` carry no `data` and no `errors`. Encoding uses `JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES`. `500` messages are fixed Indonesian copy; the real cause goes to `error_log` only.
+
+Verified by temporary reflection script (four subprocess runs, exact bodies):
+
+| Case | Body |
+| ---- | ---- |
+| 200 | `{"status":"success","message":"Ringkasan / berhasil ✓","data":{"amount":45000000}}` |
+| 400 (+data passed) | `{"status":"failed","message":"Parameter permintaan tidak valid.","errors":{"perPage":"perPage harus bilangan bulat antara 5 dan 50."}}` — no `data` |
+| 401 (+data passed) | `{"status":"failed","message":"Sesi login tidak valid, silakan login kembali."}` — no `data`, no `errors` |
+| 500 (+SQL string passed) | `{"status":"error","message":"Terjadi kesalahan pada server. Silakan coba lagi."}` — no `data`, no SQL |
+
+Slash and `✓` rendered literally, confirming both JSON flags.
+
+### Session and role guard (3.2)
+
+`requireJamaahSession()` calls `getAuthenticatedUser($this->conn)` before any payload access and returns the session user. Verified in CLI against real `users` rows:
+
+| Session | Result |
+| ------- | ------ |
+| none | `401 failed` — "Sesi login tidak valid, silakan login kembali." |
+| `user_id = 43` (jamaah) | guard passes, returns `id=43 role=user` |
+| `user_id = 1` (admin) | `401 failed` — "Endpoint ini hanya dapat diakses oleh jamaah." |
+
+Admin and leader roles are rejected by the same `role !== 'user'` branch. No `$data['user_id']` read exists in the file (grep: 0 matches), so D6 is enforced structurally.
+
+### Validators (3.3)
+
+| Validator | Accepted | Rejected (`400` field) |
+| --------- | -------- | ---------------------- |
+| `previewLimit` / `recentLimit` | int or digit string 1–20 | `< 1`, `> 20`, float fraction, boolean |
+| `search` | trimmed string ≤ 100 chars (mb-aware) | > 100 chars, array/non-text |
+| `category` | `all`, `pilgrim_payment`, `holy_land_payment` | any other value, wrong case |
+| `status` | `all`, `paid`, `partial`, `unpaid` | any other value |
+| `year` | `all`, 4-digit 1900–2100 (int or string) | `20xx`, `2024-01`, `1899`, `2101`, `2024.5` |
+| `page` | int ≥ 1 | `0`, negative, non-integer |
+| `perPage` | int 5–50 | `2`, `51`, non-integer |
+| `base` / `quote` | exact `SAR` / `IDR` | `USD`, lowercase `sar`, non-string |
+
+Omitted, `null`, or `""` → default; `all` → no filter. `collectError()` keeps only the first offending field even when later fields are also invalid.
+
+Temporary reflection script: **26/26 validator assertions passed**, including defaults, numeric-string acceptance, page-0/perPage-2 first-error ordering, 100/101-char search boundary, enum case sensitivity, all year rejects, and base/quote ordering. Script deleted after the run.
+
+### Checks
+
+- `php -l controllers/JamaahFinanceController.php` → `No syntax errors detected`.
+- Finance tables unchanged: 5 items / 5 obligations / 8 transactions / 1 rate.
+- Protected `CHECKSUM TABLE` values identical to the Phase 1.5 baseline (`users` 4201796024, `keberangkatan` 2731923509, `attendances` 402448775, `events` 1814920635, `landing_sections` 3603662873, `app_settings` 2010996451).
+- `api/user.php`, `api/admin.php`, `api/leader.php`, `UserController.php` untouched; no temporary files left in the repository.
