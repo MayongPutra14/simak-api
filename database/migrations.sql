@@ -1,0 +1,127 @@
+-- ========================================================
+-- SIMAK — Jamaah Finance (read-only) schema
+-- Date: 2026-12-03
+--
+-- Additive migration only:
+--   * Creates 4 new tables: payment_items, user_payment_obligations,
+--     payment_transactions, exchange_rates.
+--   * Does NOT alter, drop, or recreate any existing table.
+--
+-- Reference: docs/finance-simak/jamaah/api-contract.md §9
+--            docs/finance-simak/jamaah/tasks.md Phase 1 (D1–D8 approved)
+--
+-- Type notes:
+--   * All IDR amounts are BIGINT UNSIGNED (never FLOAT/DOUBLE).
+--   * original_amount is DECIMAL(15,2); exchange_rate is DECIMAL(15,4).
+--   * user_id / created_by / recorded_by are signed INT(11) so they can
+--     reference the existing `users`.`id` int(11) column.
+--   * exchange_rates.last_refresh_attempt_at backs the 10-minute refresh
+--     backoff (decision D1/D7).
+-- ========================================================
+
+-- --------------------------------------------------------
+-- Table structure for table `payment_items`
+-- --------------------------------------------------------
+
+CREATE TABLE `payment_items` (
+  `id` int(11) unsigned NOT NULL,
+  `name` varchar(150) NOT NULL,
+  `description` varchar(255) DEFAULT NULL,
+  `category` enum('pilgrim_payment','holy_land_payment') NOT NULL,
+  `amount_idr` bigint(20) unsigned NOT NULL,
+  `is_active` tinyint(1) NOT NULL DEFAULT 1,
+  `created_by` int(11) DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  PRIMARY KEY (`id`),
+  KEY `idx_category_active` (`category`,`is_active`),
+  KEY `idx_name` (`name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- --------------------------------------------------------
+-- Table structure for table `user_payment_obligations`
+-- --------------------------------------------------------
+
+CREATE TABLE `user_payment_obligations` (
+  `id` int(11) unsigned NOT NULL,
+  `user_id` int(11) NOT NULL,
+  `payment_item_id` int(11) unsigned NOT NULL,
+  `amount_idr` bigint(20) unsigned NOT NULL,
+  `status` enum('unpaid','partial','paid') NOT NULL DEFAULT 'unpaid',
+  `status_note` varchar(255) DEFAULT NULL,
+  `due_date` date DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_user_item` (`user_id`,`payment_item_id`),
+  KEY `idx_user_status` (`user_id`,`status`),
+  KEY `idx_user_due` (`user_id`,`due_date`),
+  KEY `fk_obl_item` (`payment_item_id`),
+  CONSTRAINT `fk_obl_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_obl_item` FOREIGN KEY (`payment_item_id`) REFERENCES `payment_items` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- --------------------------------------------------------
+-- Table structure for table `payment_transactions`
+-- --------------------------------------------------------
+
+CREATE TABLE `payment_transactions` (
+  `id` int(11) unsigned NOT NULL,
+  `obligation_id` int(11) unsigned NOT NULL,
+  `user_id` int(11) NOT NULL,
+  `reference_no` varchar(30) NOT NULL,
+  `amount_idr` bigint(20) unsigned NOT NULL,
+  `currency` char(3) NOT NULL DEFAULT 'IDR',
+  `original_currency` char(3) DEFAULT NULL,
+  `original_amount` decimal(15,2) DEFAULT NULL,
+  `exchange_rate` decimal(15,4) DEFAULT NULL,
+  `exchange_rate_date` date DEFAULT NULL,
+  `method` varchar(60) DEFAULT NULL,
+  `paid_at` datetime NOT NULL,
+  `status` enum('verified','pending','rejected') NOT NULL DEFAULT 'pending',
+  `notes` varchar(255) DEFAULT NULL,
+  `recorded_by` int(11) DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_reference` (`reference_no`),
+  KEY `idx_user_paid` (`user_id`,`paid_at`),
+  KEY `idx_obligation_status` (`obligation_id`,`status`),
+  KEY `fk_tx_recorded_by` (`recorded_by`),
+  CONSTRAINT `fk_tx_obl` FOREIGN KEY (`obligation_id`) REFERENCES `user_payment_obligations` (`id`),
+  CONSTRAINT `fk_tx_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_tx_recorded_by` FOREIGN KEY (`recorded_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- --------------------------------------------------------
+-- Table structure for table `exchange_rates`
+-- --------------------------------------------------------
+
+CREATE TABLE `exchange_rates` (
+  `id` int(11) unsigned NOT NULL,
+  `base_currency` char(3) NOT NULL,
+  `quote_currency` char(3) NOT NULL,
+  `rate` decimal(15,4) NOT NULL,
+  `rate_date` date NOT NULL,
+  `source` varchar(30) NOT NULL DEFAULT 'frankfurter',
+  `fetched_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `last_refresh_attempt_at` datetime DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_pair_date` (`base_currency`,`quote_currency`,`rate_date`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- --------------------------------------------------------
+-- AUTO_INCREMENT for new tables
+-- --------------------------------------------------------
+
+ALTER TABLE `payment_items`
+  MODIFY `id` int(11) unsigned NOT NULL AUTO_INCREMENT;
+
+ALTER TABLE `user_payment_obligations`
+  MODIFY `id` int(11) unsigned NOT NULL AUTO_INCREMENT;
+
+ALTER TABLE `payment_transactions`
+  MODIFY `id` int(11) unsigned NOT NULL AUTO_INCREMENT;
+
+ALTER TABLE `exchange_rates`
+  MODIFY `id` int(11) unsigned NOT NULL AUTO_INCREMENT;
