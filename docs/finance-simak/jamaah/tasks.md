@@ -315,22 +315,24 @@ Do not invent a `users.kloter` column and do not filter obligations by `payment_
 ## Phase 7 — Handoff and definition of done
 
 ### 7.1 Documentation of changes
-- [ ] Final response lists every SQL change (`database/migrations.sql` + `database/schema.sql`) so it can be applied to production, per `AGENTS.md`.
-- [ ] Final response lists changed files: `api/user.php`, `controllers/JamaahFinanceController.php`, `controllers/ExchangeRateService.php`, `database/migrations.sql`, `database/schema.sql`, `database/seeds/finance_jamaah.sql`.
-- [ ] Final response records the confirmed decisions D1–D8, the seed expectation numbers, and the exact verification commands used.
+- [x] Final response lists every SQL change (`database/migrations.sql` + `database/schema.sql`) so it can be applied to production, per `AGENTS.md`.
+- [x] Final response lists changed files: `api/user.php`, `controllers/JamaahFinanceController.php`, `controllers/ExchangeRateService.php`, `database/migrations.sql`, `database/schema.sql`, `database/seeds/finance_jamaah.sql`.
+- [x] Final response records the confirmed decisions D1–D8, the seed expectation numbers, and the exact verification commands used.
 
 ### 7.2 Acceptance checklist (mirrors contract §10)
-- [ ] Four actions are `POST user.php`, JSON body, no query string, no `Authorization` header.
-- [ ] Missing/expired session or non-`user` role → `401` + Indonesian message.
-- [ ] Body `user_id`/`obligation_id`/reference tampering cannot read another jamaah's rows.
-- [ ] Money fields are JSON numbers, never formatted strings.
-- [ ] `data` is never `null`; lists are `[]`; `pagination.totalPages` is `0` when empty.
-- [ ] Dashboard `totals` and list `summary` ignore filters; `filteredSummary` follows filters.
-- [ ] Only `verified` transactions increase `paidAmount`/`totalPaid`.
-- [ ] `status` and `remainingAmount` are derived server-side and agree across all endpoints.
-- [ ] `paidAt` renders in WIB; historical `exchangeRate`/`exchangeRateDate` are frozen per transaction.
-- [ ] SAR-rate failure yields `null` in 4.1 and `500` in 4.4 — never a hardcoded rate.
-- [ ] `400` names the offending field; `500` never leaks SQL or stack traces.
+- [x] Four actions are `POST user.php`, JSON body, no query string, no `Authorization` header.
+- [x] Missing/expired session or non-`user` role → `401` + Indonesian message.
+- [x] Body `user_id`/`obligation_id`/reference tampering cannot read another jamaah's rows.
+- [x] Money fields are JSON numbers, never formatted strings.
+- [x] `data` is never `null`; lists are `[]`; `pagination.totalPages` is `0` when empty.
+- [x] Dashboard `totals` and list `summary` ignore filters; `filteredSummary` follows filters.
+- [x] Only `verified` transactions increase `paidAmount`/`totalPaid`.
+- [x] `status` and `remainingAmount` are derived server-side and agree across all endpoints.
+- [x] `paidAt` renders in WIB; historical `exchangeRate`/`exchangeRateDate` are frozen per transaction.
+- [x] SAR-rate failure yields `null` in 4.1 and `500` in 4.4 — never a hardcoded rate.
+- [x] `400` names the offending field; `500` never leaks SQL or stack traces.
+
+**7.2 audit result:** 11/11 acceptance items verified against the recorded Phase 3–6 evidence. Item-by-item evidence map: `implementation-log.md` → "Phase 7 (7.1–7.2) — Acceptance audit and final handoff".
 
 ---
 

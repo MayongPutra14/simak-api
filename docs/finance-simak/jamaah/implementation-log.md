@@ -742,3 +742,148 @@ Outage simulation note: Apache `SetEnv HTTPS_PROXY=…` was visible to PHP's `ge
 - Protected `CHECKSUM TABLE` identical to the Phase 1.5 baseline: `users` 4201796024, `keberangkatan` 2731923509, `attendances` 402448775, `events` 1814920635, `landing_sections` 3603662873, `app_settings` 2010996451.
 - No temporary script, cookie jar, prepend file, `.htaccess`, or scratch session left in the repository or `C:\xampp\tmp`; `git status` shows only the two tracking docs.
 - Phase 6 complete. Only Phase 7 (handoff and acceptance checklist) remains.
+
+## Phase 7 (7.1–7.2) — Acceptance audit and final handoff
+
+**Date:** 2026-12-04
+**Runtime:** PHP 8.2.12 CLI (`C:\xampp\php\php.exe`), XAMPP Apache (`http://localhost/simak_api`), MariaDB 10.4.32, `simak_db`, seeded jamaah `users.id = 43` (`nomor_porsi 1234567890`), empty jamaah `users.id = 71`.
+**Scope:** Documentation only. No `.php`, `.sql`, seed, or entrypoint change. This batch closes the Jamaah finance backend scope.
+
+### Files touched
+
+| File | Change |
+| ---- | ------ |
+| `docs/finance-simak/jamaah/tasks.md` | Phase 7.1 (3 items) and 7.2 (11 items) checked off, plus the 7.2 audit-result line. |
+| `docs/finance-simak/jamaah/implementation-log.md` | This section. |
+
+No application or database file was modified in Phase 7: `api/user.php`, `controllers/JamaahFinanceController.php`, `controllers/ExchangeRateService.php`, `database/migrations.sql`, `database/schema.sql`, and `database/seeds/finance_jamaah.sql` are unchanged from the Phase 6 commits. `git status` shows only the two tracking docs.
+
+### 7.2 Acceptance audit (contract §10) — 11/11 pass
+
+Every item was re-checked against the evidence already recorded in this log; no new HTTP or DB run was required.
+
+| # | Acceptance item (contract §10) | Evidence |
+| - | ------------------------------ | -------- |
+| 1 | Four actions are `POST user.php`, JSON body, no query string, no `Authorization` header. | Phase 5 wiring (`api/user.php` requires, instantiation, 4 router cases); Phase 6.3 — all 20 cases issued as `POST /simak_api/api/user.php`, JSON body, no query string, no auth header |
+| 2 | Missing/expired session or non-`user` role → `401` + Indonesian message. | Phase 3.2 guard matrix (none / admin `id=1` / jamaah `id=43`); Phase 6.3 #1 (no cookie) and #2 (admin cookie) |
+| 3 | Body `user_id`/`obligation_id`/reference tampering cannot read another jamaah's rows. | Phase 6.1 — `$data['user_id']` has 0 matches, `user_id` only bound from the session guard; Phase 6.3 #5 (tampered `user_id: 71` → caller totals, `jamaah.userId 43`); Phase 4.2/4.3 tampering rows |
+| 4 | Money fields are JSON numbers, never formatted strings. | Phase 3.6 casting boundary (`toIdrInt` / `toDecimalFloat`); Phase 6.4 raw JSON `"totalObligation":58000000`, `"totalPaid":37000000`, `"userId":43`, `"paidPercentage":63.8`, `"rate":4901.52`; Phase 6.1 — 0 `number_format` / `"Rp"` / `. "0"` matches |
+| 5 | `data` is never `null`; lists are `[]`; `pagination.totalPages` is `0` when empty. | Phase 3.1 envelope (data only on `200`, never null, no `data` on errors); Phase 6.4 — jamaah 71 returns `"items":[]`, `total 0`, `totalPages 0`, `"years":[]`, `"lastPayment":null`; Phase 4.2/4.3 empty-result rows |
+| 6 | Dashboard `totals` and list `summary` ignore filters; `filteredSummary` follows filters. | Phase 4.1/4.2 — one unfiltered aggregate, `summary` built once; Phase 6.3 #8 (`status: paid`, `summary` unchanged, filtered 12 500 000/10 000 000/2 500 000/1) and #9 (`holy_land_payment`, `summary` identical, filtered 35 000 000/27 000 000/8 000 000/2) |
+| 7 | Only `verified` transactions increase `paidAmount`/`totalPaid`. | Phase 6.2 — pending + rejected sum 9 000 000 is absent from every paid aggregate; per-obligation verified sums 10 000 000 / 19 500 000 / 7 500 000 / 0 / 0 = 37 000 000 = `totalPaid`; Phase 1.5 seed status counts 4 verified / 3 pending / 1 rejected |
+| 8 | `status` and `remainingAmount` are derived server-side and agree across all endpoints. | Phase 3.4 — single `fetchObligationsWithTotals()` + `buildObligationTotals()` used by 4.1–4.3, D2 override applied after derivation; Phase 6.2 status counts 1/2/2 = 5 and per-row `remainingAmount`; Phase 6.3 #3/#6 identical totals in dashboard and obligations |
+| 9 | `paidAt` renders in WIB; historical `exchangeRate`/`exchangeRateDate` are frozen per transaction. | Phase 3.6 — `SET time_zone = '+07:00'` + `P` offset formatting; Phase 6.4 all timestamps end `+07:00`; Phase 4.3 — seed SAR row still `originalAmount 1020.41` / `exchangeRate 4900.0` / `exchangeRate_date 2025-02-10` after the live rate moved to `4906` (never recomputed) |
+| 10 | SAR-rate failure yields `null` in 4.1 and `500` in 4.4 — never a hardcoded rate. | Phase 4.4 — service `null` → `500 error`, no `data`; Phase 6.3 #18 (stale cache → `200`, `isStale: true`) and #19 (no cache → `500`, zero rows created); Phase 4 Batch A/B 4.1 independence rows (`200`, `"exchangeRate":null`, totals intact); Phase 2.1 — no rate literal in `ExchangeRateService.php` |
+| 11 | `400` names the offending field; `500` never leaks SQL or stack traces. | Phase 6.5 — 6 `400` bodies with `status: failed` + `errors.<field>` + no `data`; `500` body only `status: error` + generic Indonesian message; real cause logged server-side (`Exchange rate request failed: …`) |
+
+Documented deviation (unchanged, re-confirmed): the Phase 6.3 matrix row 7 (`perPage: 2, page: 2`) conflicts with §0.2 and contract §5.2 (`perPage` 5–50). It was asserted as `400 errors.perPage`, and the intended 2-page slicing was covered by history at `perPage: 5, page: 2` → 3 rows, `totalPages 2`.
+
+### 7.1 Final handoff
+
+#### 1. Production SQL changes
+
+**Execute `database/migrations.sql` once** against `simak_db` (or the production schema). It is strictly additive — no `ALTER`, `DROP`, `TRUNCATE`, or column change on any pre-existing table.
+
+| # | Statement | Exact definition |
+| - | --------- | ---------------- |
+| 1 | `CREATE TABLE payment_items` | `id int(11) unsigned NOT NULL`, `name varchar(150) NOT NULL`, `description varchar(255) NULL`, `category enum('pilgrim_payment','holy_land_payment') NOT NULL`, `amount_idr bigint(20) unsigned NOT NULL`, `is_active tinyint(1) NOT NULL DEFAULT 1`, `created_by int(11) NULL`, `created_at`/`updated_at datetime`; `PRIMARY KEY (id)`, `KEY idx_category_active (category,is_active)`, `KEY idx_name (name)` |
+| 2 | `CREATE TABLE user_payment_obligations` | `id int(11) unsigned NOT NULL`, `user_id int(11) NOT NULL`, `payment_item_id int(11) unsigned NOT NULL`, `amount_idr bigint(20) unsigned NOT NULL`, `status enum('unpaid','partial','paid') NOT NULL DEFAULT 'unpaid'`, `status_note varchar(255) NULL`, `due_date date NULL`, `created_at`/`updated_at datetime`; `PRIMARY KEY (id)`, `UNIQUE KEY uq_user_item (user_id,payment_item_id)`, `KEY idx_user_status (user_id,status)`, `KEY idx_user_due (user_id,due_date)`, `KEY fk_obl_item (payment_item_id)`, `CONSTRAINT fk_obl_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE`, `CONSTRAINT fk_obl_item FOREIGN KEY (payment_item_id) REFERENCES payment_items(id)` |
+| 3 | `CREATE TABLE payment_transactions` | `id int(11) unsigned NOT NULL`, `obligation_id int(11) unsigned NOT NULL`, `user_id int(11) NOT NULL`, `reference_no varchar(30) NOT NULL`, `amount_idr bigint(20) unsigned NOT NULL`, `currency char(3) NOT NULL DEFAULT 'IDR'`, `original_currency char(3) NULL`, `original_amount decimal(15,2) NULL`, `exchange_rate decimal(15,4) NULL`, `exchange_rate_date date NULL`, `method varchar(60) NULL`, `paid_at datetime NOT NULL`, `status enum('verified','pending','rejected') NOT NULL DEFAULT 'pending'`, `notes varchar(255) NULL`, `recorded_by int(11) NULL`, `created_at`/`updated_at datetime`; `PRIMARY KEY (id)`, `UNIQUE KEY uq_reference (reference_no)`, `KEY idx_user_paid (user_id,paid_at)`, `KEY idx_obligation_status (obligation_id,status)`, `KEY fk_tx_recorded_by (recorded_by)`, `CONSTRAINT fk_tx_obl FOREIGN KEY (obligation_id) REFERENCES user_payment_obligations(id)`, `CONSTRAINT fk_tx_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE`, `CONSTRAINT fk_tx_recorded_by FOREIGN KEY (recorded_by) REFERENCES users(id) ON DELETE SET NULL` |
+| 4 | `CREATE TABLE exchange_rates` | `id int(11) unsigned NOT NULL`, `base_currency char(3) NOT NULL`, `quote_currency char(3) NOT NULL`, `rate decimal(15,4) NOT NULL`, `rate_date date NOT NULL`, `source varchar(30) NOT NULL DEFAULT 'frankfurter'`, `fetched_at datetime NOT NULL DEFAULT current_timestamp()`, `last_refresh_attempt_at datetime NULL` (D1/D7); `PRIMARY KEY (id)`, `UNIQUE KEY uq_pair_date (base_currency,quote_currency,rate_date)` |
+| 5 | `ALTER TABLE payment_items MODIFY id … AUTO_INCREMENT` | `id int(11) unsigned NOT NULL AUTO_INCREMENT` |
+| 6 | `ALTER TABLE user_payment_obligations MODIFY id … AUTO_INCREMENT` | `id int(11) unsigned NOT NULL AUTO_INCREMENT` |
+| 7 | `ALTER TABLE payment_transactions MODIFY id … AUTO_INCREMENT` | `id int(11) unsigned NOT NULL AUTO_INCREMENT` |
+| 8 | `ALTER TABLE exchange_rates MODIFY id … AUTO_INCREMENT` | `id int(11) unsigned NOT NULL AUTO_INCREMENT` |
+
+Totals: **4 new tables, 4 primary keys, 9 secondary/unique keys, 5 foreign keys.** All tables are `ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci`; money stays `BIGINT UNSIGNED` / `DECIMAL`, never `FLOAT`/`DOUBLE`.
+
+`database/schema.sql` carries the identical objects in phpMyAdmin dump style (§1.3): the four `CREATE TABLE` blocks (lines 78–195), their `ALTER TABLE … ADD PRIMARY KEY/KEY` index sections (285–315), `AUTO_INCREMENT=1` sections (354–373), and the FK section (395–405). **Do not replay `schema.sql` over an existing database** — it is the canonical full-dump reference (10 tables, 8 FKs), not a migration.
+
+Not for production: `database/seeds/finance_jamaah.sql` is a local verification fixture bound to `nomor_porsi = '1234567890'`; the finance tables stay empty until real data is imported.
+
+#### 2. Changed / created files
+
+| File | Status | Scope |
+| ---- | ------ | ----- |
+| `database/migrations.sql` | Created | 127 lines; 4 finance tables + Auto-Increment alters (Phase 1.2) |
+| `database/schema.sql` | Modified | +153 / −0; four table blocks, index blocks, AUTO_INCREMENT, constraints — no existing table touched (Phase 1.3) |
+| `database/seeds/finance_jamaah.sql` | Created | 467 lines; idempotent local seed + teardown + self-checks (Phase 1.5) |
+| `controllers/ExchangeRateService.php` | Created | 445 lines; SAR→IDR fetch, 24 h cache, 10 min backoff, fail-closed parsing (Phase 2) |
+| `controllers/JamaahFinanceController.php` | Created | 1 303 lines; envelope, session guard, validators, normalizers, four public actions (Phases 3–4) |
+| `api/user.php` | Modified | +20 / −0; two requires, one instantiation, four `case` blocks after `get_doa_by_category` (Phase 5) |
+| `docs/finance-simak/jamaah/tasks.md` | Modified | Checkboxes for Phases 1–7 |
+| `docs/finance-simak/jamaah/implementation-log.md` | Modified | Phase 1–7 reports |
+
+Untouched, as required: `api/admin.php`, `api/leader.php`, `controllers/AdminController.php`, `controllers/LeaderController.php`, `controllers/UserController.php`, `api/login.php`, `api/register.php`, `api/auth.php`, and the six pre-existing tables (`app_settings`, `attendances`, `events`, `keberangkatan`, `landing_sections`, `users`).
+
+#### 3. Confirmed decisions D1–D8
+
+| # | Decision | Confirmed value |
+| - | -------- | --------------- |
+| D1 | Exchange-rate cache TTL | 24 h from `fetched_at`; refresh attempted at most once per 10 min (`REFRESH_BACKOFF_SECONDS = 600`) |
+| D2 | Manual obligation override | Stored `status = 'paid'` + non-null `status_note` wins over the derived status; `paidAmount`/`remainingAmount` stay computed (seed O1: paid, 12 500 000, paid 10 000 000, remaining 2 500 000) |
+| D3 | `jamaah.batch` source | `keberangkatan.kloter`, ordered `(status_jamaah = 'aktif') DESC, id DESC`; blank → `null` (seed user 43: `null`) |
+| D4 | Dashboard `recentTransactions` statuses | `verified` + `pending` + `rejected`, `paid_at DESC, id DESC` |
+| D5 | Filter/sort/paginate location | All caller obligations fetched once, derived/filtered/sorted/paginated in PHP |
+| D6 | Body `user_id` | Silently ignored; `$data['user_id']` has 0 matches, every query binds the session id |
+| D7 | `exchange_rates.last_refresh_attempt_at` | Nullable `DATETIME` column added (in both `migrations.sql` and `schema.sql`) |
+| D8 | Unsupported rate pair | `base ≠ SAR` / `quote ≠ IDR` → `400` with `errors.base` / `errors.quote` |
+
+#### 4. Seed expectations (local fixture)
+
+Target resolved at runtime: `nomor_porsi = '1234567890'`, `role = 'user'` → **`users.id = 43`** (Gilang Mayong Saputra). `recorded_by` → `users.id = 1` (admin).
+
+| Expectation | Value |
+| ----------- | ----- |
+| `totalObligation` | 58 000 000 |
+| `totalPaid` (verified only) | 37 000 000 |
+| `totalOutstanding` | 21 000 000 |
+| `paidPercentage` | 63.8 |
+| `totalItems` / `paidItems` / `partialItems` / `unpaidItems` | 5 / 1 / 2 / 2 |
+| `nextDueDate` | 2025-04-14 |
+| Verified transaction count | 4 |
+| Last payment | 19 500 000 on 2025-03-15 |
+| History years | `[2025, 2024]` |
+| Rows | 5 items (1 inactive) / 5 obligations / 8 transactions / 1 rate |
+| Seed rate | `SAR`/`IDR` `4901.5200`, `source frankfurter`, `rate_date 2026-12-03` |
+
+#### 5. Verification commands
+
+Verbatim where recorded in Phases 1–6:
+
+```bash
+# Lint (PHP 8.2.12)
+C:\xampp\php\php.exe -l controllers/JamaahFinanceController.php
+C:\xampp\php\php.exe -l controllers/ExchangeRateService.php
+C:\xampp\php\php.exe -l api/user.php
+
+# Apply schema + seed (MariaDB 10.4.32, utf8mb4)
+C:\xampp\mysql\bin\mysql.exe -u root --default-character-set=utf8mb4 simak_db < database/migrations.sql
+C:\xampp\mysql\bin\mysql.exe -u root --default-character-set=utf8mb4 simak_db < database/seeds/finance_jamaah.sql
+
+# Additive-diff proof for the entrypoint
+git diff --numstat api/user.php          # → 20  0  api/user.php
+
+# Static scope greps (Phase 6.1)
+#   number_format / "Rp" / . "0"  → 0 matches
+#   $data['user_id']              → 0 matches
+#   INSERT/UPDATE/DELETE in JamaahFinanceController → 0 matches
+```
+
+HTTP matrix form used for all 20 Phase 6.3 cases (Postman/curl-equivalent, real PHP session cookie, no query string, no `Authorization`):
+
+```bash
+curl -sS -X POST http://localhost/simak_api/api/user.php \
+  -H "Content-Type: application/json" \
+  -b "<PHPSESSID for users.id 43 / 1 / 71>" \
+  -d '{"action":"get_my_finance_summary"}'
+```
+
+DB assertions were run with `C:\xampp\mysql\bin\mysql.exe -u root simak_db -e "<aggregate query>"` for total obligation, verified sum/count, per-obligation sums, distinct years, and derived status counts. The Phase 2–4 CLI harnesses (`%TEMP%\opencode\verify_exchange_rate.php`, `verify_jamaah_finance.php`, `pf4a_*`, `pf4b_*`) were temporary and deleted; they are not part of the repeatable suite.
+
+### Definition of done — closed
+
+- Four actions live on `POST api/user.php`, session-scoped to `role = 'user'`, contract-shaped, numerically typed, and verified end to end against XAMPP Apache + MariaDB.
+- No finance route or write path exists in `api/admin.php`, `api/leader.php`, `AdminController`, or `LeaderController`; the only write is the `exchange_rates` cache upsert/backoff.
+- 7.1 and 7.2 checked off; Phase 6 remains the last executed verification batch and its state (5 items / 5 obligations / 8 transactions / 1 rate, protected-table checksums unchanged) still holds.
+- **Jamaah finance backend scope is complete.** Further finance work (Admin/Leader finance endpoints, payment recording, Holy Land report, audit log) is out of scope for this contract.
