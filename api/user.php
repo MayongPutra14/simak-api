@@ -33,6 +33,8 @@ require_once __DIR__ . '/auth.php';
 // Panggil file koneksi dan controller
 require_once __DIR__ . '/koneksi.php';
 require_once __DIR__ . '/../controllers/UserController.php';
+require_once __DIR__ . '/../controllers/ExchangeRateService.php';
+require_once __DIR__ . '/../controllers/JamaahFinanceController.php';
 
 // Validasi koneksi database
 if (!isset($conn)) {
@@ -46,6 +48,7 @@ if (!isset($conn)) {
 
 // Inisialisasi Controller
 $userController = new UserController($conn);
+$jamaahFinanceController = new JamaahFinanceController($conn);
 
 // Pembacaan payload JSON & Form-Data
 $json = file_get_contents('php://input');
@@ -110,6 +113,23 @@ switch ($action) {
 
   case 'get_doa_by_category':
     $userController->getDoaByCategory($requestData);
+    break;
+
+  // Finance Jamaah (read-only, session role `user` only)
+  case 'get_my_finance_summary':
+    $jamaahFinanceController->getMyFinanceSummary($requestData);
+    break;
+
+  case 'get_my_payment_obligations':
+    $jamaahFinanceController->getMyPaymentObligations($requestData);
+    break;
+
+  case 'get_my_payment_history':
+    $jamaahFinanceController->getMyPaymentHistory($requestData);
+    break;
+
+  case 'get_exchange_rate':
+    $jamaahFinanceController->getExchangeRate($requestData);
     break;
 
   default:

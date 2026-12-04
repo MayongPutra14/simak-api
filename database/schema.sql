@@ -72,6 +72,23 @@ CREATE TABLE `events` (
 -- --------------------------------------------------------
 
 --
+-- Table structure for table `exchange_rates`
+--
+
+CREATE TABLE `exchange_rates` (
+  `id` int(11) unsigned NOT NULL,
+  `base_currency` char(3) NOT NULL,
+  `quote_currency` char(3) NOT NULL,
+  `rate` decimal(15,4) NOT NULL,
+  `rate_date` date NOT NULL,
+  `source` varchar(30) NOT NULL DEFAULT 'frankfurter',
+  `fetched_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `last_refresh_attempt_at` datetime DEFAULT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- --------------------------------------------------------
+
+--
 -- Table structure for table `keberangkatan`
 --
 
@@ -113,6 +130,68 @@ CREATE TABLE `landing_sections` (
   `content` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL CHECK (json_valid(`content`)),
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
   `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- --------------------------------------------------------
+
+--
+-- Table structure for table `payment_items`
+--
+
+CREATE TABLE `payment_items` (
+  `id` int(11) unsigned NOT NULL,
+  `name` varchar(150) NOT NULL,
+  `description` varchar(255) DEFAULT NULL,
+  `category` enum('pilgrim_payment','holy_land_payment') NOT NULL,
+  `amount_idr` bigint(20) unsigned NOT NULL,
+  `is_active` tinyint(1) NOT NULL DEFAULT 1,
+  `created_by` int(11) DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- --------------------------------------------------------
+
+--
+-- Table structure for table `payment_transactions`
+--
+
+CREATE TABLE `payment_transactions` (
+  `id` int(11) unsigned NOT NULL,
+  `obligation_id` int(11) unsigned NOT NULL,
+  `user_id` int(11) NOT NULL,
+  `reference_no` varchar(30) NOT NULL,
+  `amount_idr` bigint(20) unsigned NOT NULL,
+  `currency` char(3) NOT NULL DEFAULT 'IDR',
+  `original_currency` char(3) DEFAULT NULL,
+  `original_amount` decimal(15,2) DEFAULT NULL,
+  `exchange_rate` decimal(15,4) DEFAULT NULL,
+  `exchange_rate_date` date DEFAULT NULL,
+  `method` varchar(60) DEFAULT NULL,
+  `paid_at` datetime NOT NULL,
+  `status` enum('verified','pending','rejected') NOT NULL DEFAULT 'pending',
+  `notes` varchar(255) DEFAULT NULL,
+  `recorded_by` int(11) DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- --------------------------------------------------------
+
+--
+-- Table structure for table `user_payment_obligations`
+--
+
+CREATE TABLE `user_payment_obligations` (
+  `id` int(11) unsigned NOT NULL,
+  `user_id` int(11) NOT NULL,
+  `payment_item_id` int(11) unsigned NOT NULL,
+  `amount_idr` bigint(20) unsigned NOT NULL,
+  `status` enum('unpaid','partial','paid') NOT NULL DEFAULT 'unpaid',
+  `status_note` varchar(255) DEFAULT NULL,
+  `due_date` date DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 -- --------------------------------------------------------
@@ -201,6 +280,41 @@ ALTER TABLE `users`
   ADD UNIQUE KEY `nomor_porsi` (`nomor_porsi`);
 
 --
+-- Indexes for table `exchange_rates`
+--
+ALTER TABLE `exchange_rates`
+  ADD PRIMARY KEY (`id`),
+  ADD UNIQUE KEY `uq_pair_date` (`base_currency`,`quote_currency`,`rate_date`);
+
+--
+-- Indexes for table `payment_items`
+--
+ALTER TABLE `payment_items`
+  ADD PRIMARY KEY (`id`),
+  ADD KEY `idx_category_active` (`category`,`is_active`),
+  ADD KEY `idx_name` (`name`);
+
+--
+-- Indexes for table `payment_transactions`
+--
+ALTER TABLE `payment_transactions`
+  ADD PRIMARY KEY (`id`),
+  ADD UNIQUE KEY `uq_reference` (`reference_no`),
+  ADD KEY `idx_user_paid` (`user_id`,`paid_at`),
+  ADD KEY `idx_obligation_status` (`obligation_id`,`status`),
+  ADD KEY `fk_tx_recorded_by` (`recorded_by`);
+
+--
+-- Indexes for table `user_payment_obligations`
+--
+ALTER TABLE `user_payment_obligations`
+  ADD PRIMARY KEY (`id`),
+  ADD UNIQUE KEY `uq_user_item` (`user_id`,`payment_item_id`),
+  ADD KEY `idx_user_status` (`user_id`,`status`),
+  ADD KEY `idx_user_due` (`user_id`,`due_date`),
+  ADD KEY `fk_obl_item` (`payment_item_id`);
+
+--
 -- AUTO_INCREMENT for dumped tables
 --
 
@@ -235,6 +349,30 @@ ALTER TABLE `users`
   MODIFY `id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=308;
 
 --
+-- AUTO_INCREMENT for table `exchange_rates`
+--
+ALTER TABLE `exchange_rates`
+  MODIFY `id` int(11) unsigned NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=1;
+
+--
+-- AUTO_INCREMENT for table `payment_items`
+--
+ALTER TABLE `payment_items`
+  MODIFY `id` int(11) unsigned NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=1;
+
+--
+-- AUTO_INCREMENT for table `payment_transactions`
+--
+ALTER TABLE `payment_transactions`
+  MODIFY `id` int(11) unsigned NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=1;
+
+--
+-- AUTO_INCREMENT for table `user_payment_obligations`
+--
+ALTER TABLE `user_payment_obligations`
+  MODIFY `id` int(11) unsigned NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=1;
+
+--
 -- Constraints for dumped tables
 --
 
@@ -250,6 +388,21 @@ ALTER TABLE `attendances`
 --
 ALTER TABLE `keberangkatan`
   ADD CONSTRAINT `keberangkatan_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE;
+
+--
+-- Constraints for table `payment_transactions`
+--
+ALTER TABLE `payment_transactions`
+  ADD CONSTRAINT `fk_tx_obl` FOREIGN KEY (`obligation_id`) REFERENCES `user_payment_obligations` (`id`),
+  ADD CONSTRAINT `fk_tx_recorded_by` FOREIGN KEY (`recorded_by`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  ADD CONSTRAINT `fk_tx_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE;
+
+--
+-- Constraints for table `user_payment_obligations`
+--
+ALTER TABLE `user_payment_obligations`
+  ADD CONSTRAINT `fk_obl_item` FOREIGN KEY (`payment_item_id`) REFERENCES `payment_items` (`id`),
+  ADD CONSTRAINT `fk_obl_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE;
 COMMIT;
 
 /*!40101 SET CHARACTER_SET_CLIENT=@OLD_CHARACTER_SET_CLIENT */;
