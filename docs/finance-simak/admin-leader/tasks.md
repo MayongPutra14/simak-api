@@ -171,29 +171,29 @@ Exact Indonesian messages come from contract §8 verbatim; do not paraphrase.
 - [x] No session/expired/deleted user → `401` "Sesi login tidak valid, silakan login kembali."
 - [x] Resolve the expected role per entrypoint (`admin` for `admin.php`, `leader` for `leader.php`) and answer the exact §8 `401` message on mismatch.
 - [x] Leader: take `zona` from the session, ignore body `zone`/`batch`, and answer `401` when `zona` is blank.
-- [x] Admin: read validated `zone`/`batch` from the body (`all` default). *(Now: trimmed string + `all` default; the strict `A`–`F` / ≤20-char `400` validation lands in 2.3.)*
+- [x] Admin: read validated `zone`/`batch` from the body (`all` default). *(Strict `all`/A–F and ≤20-character enforcement now provided by the 2.3 validators.)*
 - [x] Build `scope` = `{ zone, batch, zoneLocked, batchLocked }` per contract §6.2 (leader: zone locked, batch `all` + unlocked per D3).
 - [x] Build `capabilities` = `{ role, canManage, canViewAllZones, canViewAuditLog, writeActionsEnabled: false }` per contract §6.1.
 - **Output:** both metadata objects available to every action; no query can run before scope resolution.
 
 ### 2.3 Strict input validators
-- [ ] Implement reusable validators: bounded integer, trimmed search, enum, zone (`all`/A–F), batch text ≤ 20, `period` (`all`/`YYYY-MM`/`YYYY-Qn`, year 1900–2100), ISO date, and pagination.
-- [ ] Implement `userId` and `transactionLimit` validation for the detail action.
-- [ ] Implement `startDate`/`endDate` cross-field check (`startDate` must not exceed `endDate`).
-- [ ] Collect only the first offending field; return `400` with the exact contract §8 message and no partial data.
-- [ ] Treat omitted/`null`/`""` as default and `"all"` as no filter.
+- [x] Implement reusable validators: bounded integer, trimmed search, enum, zone (`all`/A–F), batch text ≤ 20, `period` (`all`/`YYYY-MM`/`YYYY-Qn`, year 1900–2100), ISO date, and pagination.
+- [x] Implement `userId` and `transactionLimit` validation for the detail action.
+- [x] Implement `startDate`/`endDate` cross-field check (`startDate` must not exceed `endDate`).
+- [x] Collect only the first offending field; return `400` with the exact contract §8 message and no partial data.
+- [x] Treat omitted/`null`/`""` as default and `"all"` as no filter.
 - **Output:** validator matrix evidence (accept/reject cases) recorded in the log.
 
 ### 2.4 Serialization helpers
-- [ ] Run `SET time_zone = '+07:00'` once per request before the first finance query.
-- [ ] Add `formatWibTimestamp()` (`Y-m-d\TH:i:sP`), `formatDateOnly()` (`YYYY-MM-DD`), `nullIfBlank()`, `toIdrInt()` (int + safe-integer assert), and `toDecimalFloat()` (fixed precision).
-- [ ] Ensure nullable fields emit `null`, never `""`/`"NULL"`/`"-"`/`"00:00"`.
+- [x] Run `SET time_zone = '+07:00'` once per request before the first finance query.
+- [x] Add `formatWibTimestamp()` (`Y-m-d\TH:i:sP`), `formatDateOnly()` (`YYYY-MM-DD`), `nullIfBlank()`, `toIdrInt()` (int + safe-integer assert), and `toDecimalFloat()` (fixed precision).
+- [x] Ensure nullable fields emit `null`, never `""`/`"NULL"`/`"-"`/`"00:00"`.
 - **Output:** raw JSON money values unquoted (for example `"amount":45000000`).
 
 ### 2.5 Status normalizer and effective-row constants
-- [ ] Add constants for roles, `all`, zones A–F, effective statuses, and the §5.1 normalization map.
-- [ ] Add `normalizeTransactionStatus($source, $raw)` implementing D6; never emit `corrected` in Phase 1.
-- [ ] Add the effective-row predicates used by every aggregate (jamaah `verified`; organization `posted`).
+- [x] Add constants for roles, `all`, zones A–F, effective statuses, and the §5.1 normalization map.
+- [x] Add `normalizeTransactionStatus($source, $raw)` implementing D6; never emit `corrected` in Phase 1.
+- [x] Add the effective-row predicates used by every aggregate (jamaah `verified`; organization `posted`).
 - **Output:** one status/enum authority reused by all six actions.
 
 ---

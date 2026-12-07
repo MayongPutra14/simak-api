@@ -2,7 +2,7 @@
 
 **Purpose:** chronological, technical record of the PHP backend work for the six shared read-only Admin & Leader finance actions. This file is the raw material for the later Frontend API reference, so every entry must keep exact field names, defaults, error messages, ordering rules, and verification evidence.
 
-**Status:** initialization only. No `.php`, `.sql`, or seed code has been written, and no DDL has been executed. Phase 1.2 (one additive table) is an open approval checkpoint.
+**Status:** Phase 1 complete (additive table + deterministic seed applied locally) and Phase 2 complete (shared controller foundation: envelope, session/scope guard, validators, serializers, status authority). No endpoint is routed yet; Phases 3–8 are pending.
 
 **Contract:** `docs/finance-simak/admin-leader/api-contract.md` (§1–§12)
 **Task plan:** `docs/finance-simak/admin-leader/tasks.md` (Phases 0–8)
@@ -51,7 +51,7 @@
 | ----- | ---------- | ------ |
 | 0 — Decisions and mapping | 0.1–0.4 | Drafted in `tasks.md`; D1–D14 pending confirmation during Phase 1 |
 | 1 — Schema gate, migration, fixtures | 1.1–1.7 | 1.1–1.7 done (table applied locally; deterministic seed applied and isolation proven) |
-| 2 — Controller foundation | 2.1–2.5 | 2.1–2.2 done (envelope, session guard, role/zone/batch scope, capabilities); 2.3–2.5 pending |
+| 2 — Controller foundation | 2.1–2.5 | Complete: envelope, session guard, role/zone/batch scope, capabilities, strict validators, serializers, status authority |
 | 3 — Shared read model | 3.1–3.5 | Not started |
 | 4 — Endpoints A (overview, jamaah) | 4.1–4.3 | Not started |
 | 5 — Endpoints B (organization, zone, history) | 5.1–5.3 | Not started |
@@ -438,5 +438,107 @@ Temporary CLI harness in the OS temp directory (one PHP process per case because
 2. Phase 2.4 — `SET time_zone = '+07:00'` plus `formatWibTimestamp()`, `formatDateOnly()`, `nullIfBlank()`, `toIdrInt()`, `toDecimalFloat()`.
 3. Phase 2.5 — role/all/zone/effective-status constants, `normalizeTransactionStatus()`, effective-row predicates.
 4. Phase 4/5 actions must call `getFinanceContext($data)` first and echo its `capabilities` / `scope` on every `200`.
+
+---
+
+## Phase 2.3–2.5 — Strict validators, WIB/IDR serializers, status authority
+
+**Date:** 2026-12-07
+**Runtime:** PHP 8.2.12 (CLI), MariaDB 10.4.32, database `simak_db` (`C:\xampp\mysql\bin\mysql.exe`).
+**Scope:** `controllers/AdminLeaderFinanceController.php` only. No entrypoint wiring, no DDL, no schema change, no write to any protected table.
+
+### Files touched
+
+| File | Change |
+| ---- | ------ |
+| `controllers/AdminLeaderFinanceController.php` | Replaced the lenient admin scope normalization with the strict validator set; added the WIB/IDR serializer section, the status authority section, and the cross-zone guard helper. |
+| `docs/finance-simak/admin-leader/tasks.md` | 2.3–2.5 checked off; the stale 2.2 annotation updated. |
+| `docs/finance-simak/admin-leader/implementation-log.md` | This entry; progress board and header status updated. |
+
+### What changed — 2.3 validators
+
+- `collectError($errors, $field, $message)` keeps only the first offending field; `assertValidInput($errors)` answers the contract §4.2 envelope: `{"status":"failed","message":"Parameter permintaan tidak valid.","errors":{...one key...}}`.
+- `getFinanceContext($data, &$errors = null)` now validates admin `zone` / `batch` inside `buildScope()` and shares the collector with the action, so the scope exists before any query and the action only reports one `400` at the end. Leader bodies are still never read for `zone` / `batch`.
+- Signature/semantics: `validateBoundedInt($data,$field,$default,$min,$max,$message,&$errors)` accepts true integers, integral floats, and digit-only strings, and rejects booleans, arrays, fractions, and out-of-range values (falls back to the default so the caller never queries with it). `validateSearch` → trimmed string, ≤100 chars. `validateEnum` → exact list match. `validateZone` → `all` or `A`–`F` (case-sensitive). `validateBatch` → `all` or trimmed text ≤20 chars (numeric scalars coerced). `validatePeriod` → `all`, `YYYY-MM`, `YYYY-Q1`–`YYYY-Q4`, year 1900–2100. `validateIsoDate($data,$field,$message,&$errors)` → `all` or a real calendar date via `checkdate()` (`2025-02-30` rejected). `validateDateRange()` → error on `startDate` when `startDate > endDate`. `validatePagination()` → `page` ≥1, `perPage` 5–50. `validateRecentLimit()` → default 5, 1–20. `validateTransactionLimit()` → default 20, 1–50. `validateUserId()` → required integer ≥1, returns `0` when invalid. Omitted/`null`/`""` always means the default; `all` means no filter.
+- Every message is a class constant copied verbatim from contract §8 (`MSG_ZONE`, `MSG_BATCH`, `MSG_PERIOD`, `MSG_START_DATE`, `MSG_END_DATE`, `MSG_DATE_RANGE`, `MSG_PAGE`, `MSG_PER_PAGE`, `MSG_RECENT_LIMIT`, `MSG_TRANSACTION_LIMIT`, `MSG_USER_ID`, `MSG_SEARCH_TEXT`, `MSG_SEARCH_LENGTH`, `MSG_TYPE_ORGANIZATION`, `MSG_TYPE_HISTORY`, `MSG_STATUS_JAMAAH`, `MSG_STATUS_HISTORY`).
+- `requireLeaderZoneMatch($scope, $jamaahZone)` implements the §8 cross-zone `401` (`Anda tidak memiliki akses ke data di luar zona Anda.`); it is a no-op for an unlocked (admin) scope and is consumed by Phase 3.2.
+- Filter enums are centralized: `OBLIGATION_STATUSES`, `ORGANIZATION_TYPES`, `HISTORY_TYPES`, `HISTORY_STATUSES`.
+
+### What changed — 2.4 serializers
+
+- `prepareFinanceSession()` runs `SET time_zone = '+07:00'` once per request (guarded by `$financeSessionPrepared`).
+- `formatWibTimestamp()` → `Y-m-d\TH:i:sP` in `+07:00` (a date-only input renders `T00:00:00+07:00`); blank / `0000-00-00` / unparsable → `null`. `formatDateOnly()` → `YYYY-MM-DD` or `null`. `nullIfBlank()` → `null` for `""`/whitespace. `toIdrInt()` → `int` + safe-integer assert (negative allowed for `balance`). `toDecimalFloat($value,$precision)` → rounded float or `null`. `toPercentage($part,$whole)` → 0–100 with 1 decimal, `0.0` when the whole is 0.
+
+### What changed — 2.5 status authority
+
+- Constants: raw payment statuses (`verified`/`pending`/`rejected`), raw organization statuses (`posted`/`pending`/`void`, no `corrected` enum value), display statuses (`posted`/`pending`/`corrected`/`cancelled`), derived obligation statuses (`paid`/`partial`/`unpaid`), plus the D6 maps `JAMAAH_STATUS_MAP` and `ORGANIZATION_STATUS_MAP`.
+- `normalizeTransactionStatus($source, $raw, $hasCorrection = false)` — D6 map; `corrected` is derived only when the caller passes `$hasCorrection = true` for a row that still normalizes to `posted`, so Phase 1 output never contains `corrected`. Unknown raw values fail closed to `cancelled` (never count toward money).
+- `normalizeObligationStatus($amount, $paidAmount, $storedStatus, $statusNote)` — D2 override first (`status = 'paid'` with a non-blank `status_note`), then verified-only ratio: nothing paid → `unpaid`, below amount → `partial`, at/above → `paid`.
+- `normalizeJamaahAggregateStatus(array $obligations)` — contract §9.4 (all paid → `paid`; any `partial` or any `paidAmount > 0` → `partial`; else `unpaid`).
+- Effective-row predicates: `isEffectiveTransactionStatus()` (`posted`/`corrected`), `isEffectiveJamaahPaymentStatus()` (`verified`), `isEffectiveOrganizationStatus()` (`posted`).
+
+### Verification
+
+Temporary CLI harness in the OS temp directory (one PHP process per case because `respond()` exits), removed afterwards; `sess_simakfinancetest` deleted too.
+
+| Validator | Accepted (value, no error) | Rejected (error key + exact message) |
+| --------- | -------------------------- | ------------------------------------ |
+| `zone` | absent/`""` → `all`; `all`; `A`; `F` | `a`, `G`, `5`, `["A"]` → `zone harus 'all' atau salah satu dari A, B, C, D, E, F.` |
+| `batch` | absent → `all`; `" 14 "` → `14`; `14` → `14`; `all`; 20 chars | 21 chars, `["14"]` → `batch harus 'all' atau berupa teks maksimal 20 karakter.` |
+| `search` | absent → `""`; `"  ahmad  "` → `ahmad`; 100 chars; `42` → `"42"` | 101 chars → `search maksimal 100 karakter.`; `true` → `search harus berupa teks.` |
+| `period` | `2025-05`; `2025-Q4`; `2025-01`; `1900-01`; `2100-Q4` | `2025-13`, `2025-Q5`, `1899-12`, `2101-Q1`, `2025-5`, `["2025-05"]` → `period harus 'all', format YYYY-MM, atau YYYY-Q1 sampai YYYY-Q4.` |
+| `startDate`/`endDate` | `2025-05-14`; absent → `all` | `2025-02-30`, `2025-5-1`, `20250514` → `startDate harus 'all' atau tanggal berformat YYYY-MM-DD.` |
+| date range | equal dates; one side `all` | `2025-06-01` → `2025-05-01` → `startDate tidak boleh melebihi endDate.` |
+| `page`/`perPage` | `3`/`50`; `"12"` → `12`; defaults `1`/`10` | `0`, `-2`, `1.5`, `true` → `page harus bilangan bulat minimal 1.`; `4`, `51` → `perPage harus bilangan bulat antara 5 dan 50.` |
+| `recentLimit` | default `5`; `20` | `0`, `21` → `recentLimit harus bilangan bulat antara 1 dan 20.` |
+| `transactionLimit` | default `20`; `50` | `0`, `51` → `transactionLimit harus bilangan bulat antara 1 dan 50.` |
+| `userId` | `42`, `"42"` → `42` | missing, `0`, `-1`, `1.2` → `userId harus bilangan bulat positif.` |
+| enums | `income`; `corrected` (history status) | `pemasukan` (org type); `posted` for jamaah status |
+
+| Integration / serializer / status check | Expected | Actual |
+| --------------------------------------- | -------- | ------ |
+| `getFinanceContext` admin `{zone:"G", batch:21 chars}` | scope falls back to `all`/`all` + one `zone` error | match |
+| `getFinanceContext` admin `{zone:"B", batch:" 14 "}` | scope `B`/`14`, no errors | match |
+| `getFinanceContext` leader + invalid body `{zone:"G", batch:21 chars}` | body ignored, scope `F`/`all`, no errors | match |
+| `assertValidInput` with one error | `400` `failed` + `Parameter permintaan tidak valid.` + single `errors.zone` | match |
+| `requireLeaderZoneMatch` leader F vs jamaah B | `401` `Anda tidak memiliki akses ke data di luar zona Anda.` | match |
+| `requireLeaderZoneMatch` F vs F; admin unlocked | passes through | match |
+| `prepareFinanceSession` ×2 | `@@session.time_zone = +07:00` | `+07:00` |
+| `formatWibTimestamp('2025-05-14 14:22:00')` | `2025-05-14T14:22:00+07:00` | match |
+| `formatWibTimestamp('2025-06-14')` | `2025-06-14T00:00:00+07:00` | match |
+| `formatWibTimestamp('   ')` / `0000-00-00 00:00:00` | `null` | `null` |
+| `nullIfBlank('   ')` / `nullIfBlank('  x ')` | `null` / `x` | match |
+| `toIdrInt('45000000')` | int, JSON `{"amount":45000000}` | integer, unquoted |
+| `toIdrInt('-500')` | int, JSON `{"balance":-500}` | integer, unquoted |
+| `toDecimalFloat('3529.416',2)` / `('4250.12344',4)` | `3529.42` / `4250.1234` | match |
+| `toDecimalFloat('abc',2)` | `null` | `null` |
+| `toPercentage(55000000,55000000)` / `(35000000,55000000)` / `(0,0)` | `100` / `63.6` / `0` | match |
+| `normalizeTransactionStatus` jamaah | `verified→posted`, `pending→pending`, `rejected→cancelled` | match |
+| `normalizeTransactionStatus` organization | `posted→posted`, `pending→pending`, `void→cancelled`, `mystery→cancelled` | match |
+| `normalizeTransactionStatus(..., true)` | `posted→corrected`, `void→cancelled` | match |
+| `normalizeObligationStatus` | `(55M,0)→unpaid`, `(55M,35M)→partial`, `(55M,55M)→paid`, `(55M,60M)→paid` | match |
+| `normalizeObligationStatus` D2 | `(55M,10M,'paid','note')→paid`; note `null`/blank → `partial` | match |
+| `normalizeJamaahAggregateStatus` | `[]→unpaid`, all paid → `paid`, paid+unpaid → `partial`, all zero → `unpaid` | match |
+| `isEffectiveTransactionStatus` / raw predicates | `posted/corrected` true, `pending/cancelled` false; `verified` true, `rejected` false; org `posted` true, `void` false | match |
+| Live `simak_db` row cross-check (read-only) | latest `payment_transactions` `pending` → `pending`, amount `1500000` int, `paidAt` `2024-12-05T13:10:00+07:00`, not effective; `void` org row → `cancelled`, `3100000`, `2025-08-15T16:30:00+07:00`, not effective; `NOW()` = `2026-12-07 14:49:05` WIB | match |
+| `php -l controllers/AdminLeaderFinanceController.php` | no syntax errors | `No syntax errors detected` |
+| Grep `INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|TRUNCATE` | 0 matches | 0 |
+| Grep `number_format`, `"Rp"`, `rtrim`, `$data['user_id']`/`$data['leader_id']` | 0 matches | 0 |
+| `CHECKSUM TABLE` on the 10 protected tables | unchanged vs Phase 1 baselines | identical (`app_settings` 2010996451, `attendances` 402448775, `events` 1814920635, `keberangkatan` 2731923509, `landing_sections` 3603662873, `users` 4201796024, `payment_items` 2942867016, `user_payment_obligations` 3542475513, `payment_transactions` 140080092, `exchange_rates` 3891002012) |
+| Temp harness / session file removed | 0 leftovers | 0 |
+| `git status --porcelain` | only the controller + tracking docs | controller modified; docs modified |
+
+### State after this batch
+
+- Phase 2 is complete: `controllers/AdminLeaderFinanceController.php` owns the envelope, session/entrypoint guard, strict validators, WIB/IDR serializers, and the status/effective-row authority. No action is routed; `api/admin.php`, `api/leader.php`, `api/user.php`, `controllers/JamaahFinanceController.php`, `api/auth.php`, and `database/` are untouched.
+- `simak_db` is byte-identical (checksums above); 11 tables / 10 FKs; the 27 seeded `organization_transactions` rows remain applied.
+- Row-shape normalizers (`Obligation`, `AdminTransaction`, `OrganizationTransaction`, `LedgerRow`) are intentionally **not** in Phase 2 — they are 3.2–3.4 and must compose the primitives added here.
+
+### Open items
+
+1. Phase 3.1 — scoped jamaah aggregate query using `(:zone = 'all' OR u.zona = :zone)`, the D2 batch subquery, and `u.zona = :session_zone` for leaders.
+2. Phase 3.2–3.4 — row normalizers and the ledger merge, reusing `normalizeObligationStatus()`, `normalizeJamaahAggregateStatus()`, `normalizeTransactionStatus()`, `formatWibTimestamp()`, and `toIdrInt()`; call `requireLeaderZoneMatch()` before returning a detail payload.
+3. Phase 4/5 actions must call `getFinanceContext($data, $errors)` first, validate their remaining fields into the same `$errors`, then `assertValidInput($errors)`, and echo `capabilities` / `scope` on every `200`.
+
 
 

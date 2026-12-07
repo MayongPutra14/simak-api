@@ -3,25 +3,41 @@
 /**
  * Shared Admin & Leader finance controller (read-only, role-scoped).
  *
- * Phase 2.1 scope (tasks.md §2.1): the JSON response envelope and the generic
- * server-error branch. No action is routed yet.
+ * Phase 2.1 (tasks.md §2.1): the JSON response envelope and the generic
+ * server-error branch.
  *
- * Phase 2.2 scope (tasks.md §2.2): the session guard, the entrypoint role,
- * the zone/batch scope resolver, and the `capabilities` / `scope` builders.
+ * Phase 2.2 (tasks.md §2.2): the session guard, the entrypoint role, the
+ * zone/batch scope resolver, and the `capabilities` / `scope` builders.
  * Every future action must call `getFinanceContext()` before reading a payload
  * field or running a query.
  *
+ * Phase 2.3 (tasks.md §2.3): the strict input validators. They replace the
+ * lenient admin scope normalization, keep the leader body `zone` / `batch`
+ * ignored, and answer `400` with exactly one `errors` key and the contract §8
+ * Indonesian message.
+ *
+ * Phase 2.4 (tasks.md §2.4): the WIB session pin and the serialization helpers
+ * (timestamp, date, blank, IDR integer, decimal, percentage).
+ *
+ * Phase 2.5 (tasks.md §2.5): the single status/enum authority —
+ * `normalizeTransactionStatus()` (decision D6), `normalizeObligationStatus()`
+ * (D2 override), the jamaah aggregate status, and the effective-row predicates.
+ *
+ * No endpoint is routed yet. The row-shape normalizers (`Obligation`,
+ * `AdminTransaction`, `OrganizationTransaction`, `LedgerRow`) belong to
+ * Phases 3.2–3.4 and must reuse the primitives defined here.
+ *
  * Contract rules encoded here:
  * - `data` is present on `200` only; error responses never carry partial data.
- * - `400` failures name the first offending field in `errors` (validators land
- *   in Phase 2.3).
+ * - `400` failures name the first offending field in `errors`.
  * - `401` covers a missing session, a wrong entrypoint role, and a leader
  *   without an assigned zone, each with its exact Indonesian message.
  * - `500` messages are generic; the cause is written to `error_log` only.
  * - Leader scope is read from the PHP session and can never be widened by the
  *   body `zone` / `batch` (contract §3).
+ * - Money is a raw JSON integer; timestamps are WIB; nullable values are null.
  *
- * Reference: docs/finance-simak/admin-leader/api-contract.md §2–§4, §6, §8
+ * Reference: docs/finance-simak/admin-leader/api-contract.md §2–§8
  */
 
 require_once __DIR__ . '/../api/auth.php';
@@ -48,11 +64,142 @@ class AdminLeaderFinanceController
   /** The fixed zone alphabet; no other value is a valid zone. */
   private const ZONES = ['A', 'B', 'C', 'D', 'E', 'F'];
 
-  /** One fixed copy per role; tests and future actions must not paraphrase it. */
+  // =========================================================================
+  // FILTER ENUMS (contract §5, §7)
+  // =========================================================================
+
+  /** Jamaah aggregate statuses (contract §5, §7.2). */
+  private const OBLIGATION_STATUSES = ['all', 'paid', 'partial', 'unpaid'];
+
+  /** Organization transaction types (contract §5, §7.4). */
+  private const ORGANIZATION_TYPES = ['all', 'income', 'expense'];
+
+  /** Unified history row types (contract §5, §7.6). */
+  private const HISTORY_TYPES = [
+    'all',
+    'jamaah_payment',
+    'organization_income',
+    'organization_expense',
+  ];
+
+  /** Unified history display statuses (contract §5.1, §7.6). */
+  private const HISTORY_STATUSES = ['all', 'posted', 'pending', 'corrected', 'cancelled'];
+
+  // =========================================================================
+  // LIMITS (tasks.md §0.2)
+  // =========================================================================
+
+  /** `search` is trimmed and measured in characters, not bytes. */
+  private const SEARCH_MAX_LENGTH = 100;
+
+  /** `batch` is the kloter text; the contract caps it at 20 characters. */
+  private const BATCH_MAX_LENGTH = 20;
+
+  /** Accepted `period` years (tasks.md §0.2). */
+  private const YEAR_MIN = 1900;
+  private const YEAR_MAX = 2100;
+
+  /** Overview preview limits (contract §7.1). */
+  private const RECENT_LIMIT_DEFAULT = 5;
+  private const RECENT_LIMIT_MIN = 1;
+  private const RECENT_LIMIT_MAX = 20;
+
+  /** Detail transaction limit (contract §7.3). */
+  private const TRANSACTION_LIMIT_DEFAULT = 20;
+  private const TRANSACTION_LIMIT_MIN = 1;
+  private const TRANSACTION_LIMIT_MAX = 50;
+
+  /** List pagination limits (contract §7.2, §7.4, §7.6). */
+  private const PER_PAGE_DEFAULT = 10;
+  private const PER_PAGE_MIN = 5;
+  private const PER_PAGE_MAX = 50;
+
+  // =========================================================================
+  // STATUS AUTHORITY (tasks.md §2.5, contract §5.1)
+  // =========================================================================
+
+  /** Raw `payment_transactions.status` values. */
+  private const PAYMENT_STATUS_VERIFIED = 'verified';
+  private const PAYMENT_STATUS_PENDING = 'pending';
+  private const PAYMENT_STATUS_REJECTED = 'rejected';
+
+  /** Raw `organization_transactions.status` values (no `corrected` enum value). */
+  private const ORGANIZATION_STATUS_POSTED = 'posted';
+  private const ORGANIZATION_STATUS_PENDING = 'pending';
+  private const ORGANIZATION_STATUS_VOID = 'void';
+
+  /** Display statuses emitted by the API (contract §5.1). */
+  private const DISPLAY_POSTED = 'posted';
+  private const DISPLAY_PENDING = 'pending';
+  private const DISPLAY_CORRECTED = 'corrected';
+  private const DISPLAY_CANCELLED = 'cancelled';
+
+  /** Derived obligation/jamaah statuses (contract §9). */
+  private const DERIVED_PAID = 'paid';
+  private const DERIVED_PARTIAL = 'partial';
+  private const DERIVED_UNPAID = 'unpaid';
+
+  /** Normalization sources for `normalizeTransactionStatus()`. */
+  private const STATUS_SOURCE_JAMAAH = 'jamaah';
+  private const STATUS_SOURCE_ORGANIZATION = 'organization';
+
+  /**
+   * Decision D6 maps. `corrected` is never a stored value: it is derived from a
+   * correction record at read time.
+   */
+  private const JAMAAH_STATUS_MAP = [
+    self::PAYMENT_STATUS_VERIFIED => self::DISPLAY_POSTED,
+    self::PAYMENT_STATUS_PENDING => self::DISPLAY_PENDING,
+    self::PAYMENT_STATUS_REJECTED => self::DISPLAY_CANCELLED,
+  ];
+
+  private const ORGANIZATION_STATUS_MAP = [
+    self::ORGANIZATION_STATUS_POSTED => self::DISPLAY_POSTED,
+    self::ORGANIZATION_STATUS_PENDING => self::DISPLAY_PENDING,
+    self::ORGANIZATION_STATUS_VOID => self::DISPLAY_CANCELLED,
+  ];
+
+  // =========================================================================
+  // SERIALIZATION CONSTANTS (tasks.md §2.4)
+  // =========================================================================
+
+  /** Every finance timestamp is rendered in WIB, never in the PHP default zone. */
+  private const WIB_TIMEZONE = '+07:00';
+
+  /** Upper bound for JSON numbers (contract §4.4). */
+  private const MAX_SAFE_INTEGER = 9007199254740991;
+
+  // =========================================================================
+  // MESSAGES (contract §8 — verbatim, never paraphrased)
+  // =========================================================================
+
+  private const MSG_VALIDATION = 'Parameter permintaan tidak valid.';
   private const MSG_SESSION_INVALID = 'Sesi login tidak valid, silakan login kembali.';
   private const MSG_ADMIN_ONLY = 'Endpoint ini hanya dapat diakses oleh admin.';
   private const MSG_LEADER_ONLY = 'Endpoint ini hanya dapat diakses oleh leader.';
   private const MSG_LEADER_NO_ZONE = 'Akun leader belum memiliki zona yang ditetapkan. Hubungi admin.';
+  private const MSG_CROSS_ZONE = 'Anda tidak memiliki akses ke data di luar zona Anda.';
+
+  private const MSG_SEARCH_TEXT = 'search harus berupa teks.';
+  private const MSG_SEARCH_LENGTH = 'search maksimal 100 karakter.';
+  private const MSG_ZONE = "zone harus 'all' atau salah satu dari A, B, C, D, E, F.";
+  private const MSG_BATCH = "batch harus 'all' atau berupa teks maksimal 20 karakter.";
+  private const MSG_TYPE_ORGANIZATION = 'type harus salah satu dari all, income, expense.';
+  private const MSG_TYPE_HISTORY = 'type harus salah satu dari all, jamaah_payment, organization_income, organization_expense.';
+  private const MSG_STATUS_JAMAAH = 'status harus salah satu dari all, paid, partial, unpaid.';
+  private const MSG_STATUS_HISTORY = 'status harus salah satu dari all, posted, pending, corrected, cancelled.';
+  private const MSG_PERIOD = "period harus 'all', format YYYY-MM, atau YYYY-Q1 sampai YYYY-Q4.";
+  private const MSG_START_DATE = "startDate harus 'all' atau tanggal berformat YYYY-MM-DD.";
+  private const MSG_END_DATE = "endDate harus 'all' atau tanggal berformat YYYY-MM-DD.";
+  private const MSG_DATE_RANGE = 'startDate tidak boleh melebihi endDate.';
+  private const MSG_PAGE = 'page harus bilangan bulat minimal 1.';
+  private const MSG_PER_PAGE = 'perPage harus bilangan bulat antara 5 dan 50.';
+  private const MSG_RECENT_LIMIT = 'recentLimit harus bilangan bulat antara 1 dan 20.';
+  private const MSG_TRANSACTION_LIMIT = 'transactionLimit harus bilangan bulat antara 1 dan 50.';
+  private const MSG_USER_ID = 'userId harus bilangan bulat positif.';
+
+  /** Guards the one-time `SET time_zone` per request. */
+  private $financeSessionPrepared = false;
 
   public function __construct($dbConnection)
   {
@@ -66,15 +213,24 @@ class AdminLeaderFinanceController
   /**
    * Resolve the caller and the effective scope for one finance request.
    *
-   * Must be the first call of every action, before any payload field is read
-   * and before any query runs. The returned `scope` is the effective scope;
-   * a body `zone` / `batch` is only honored for an admin.
+   * Must be the first call of every action, before any payload field is used
+   * for a query. The returned `scope` is the effective scope; a body `zone` /
+   * `batch` is validated and honored for an admin only, and always ignored for
+   * a leader (contract §3).
    *
-   * @param array<string,mixed> $data raw decoded request body
+   * `$errors` is shared with the caller so one `400` can report the first
+   * offending field of the whole request. Admin `zone` / `batch` are validated
+   * here because the scope has to exist before any query runs; every other
+   * field is validated by the action itself.
+   *
+   * @param array<string,mixed> $data   raw decoded request body
+   * @param array<string,string>|null $errors first-error collector
    * @return array{user:array<string,mixed>,role:string,capabilities:array<string,mixed>,scope:array<string,mixed>}
    */
-  public function getFinanceContext($data)
+  public function getFinanceContext($data, &$errors = null)
   {
+    $errors = is_array($errors) ? $errors : [];
+
     // 1. the entrypoint decides which role this request may serve
     $expectedRole = $this->resolveEntrypointRole();
 
@@ -86,7 +242,7 @@ class AdminLeaderFinanceController
       'user' => $authUser,
       'role' => $expectedRole,
       'capabilities' => $this->buildCapabilities($expectedRole),
-      'scope' => $this->buildScope($expectedRole, $authUser, is_array($data) ? $data : []),
+      'scope' => $this->buildScope($expectedRole, $authUser, is_array($data) ? $data : [], $errors),
     ];
   }
 
@@ -199,6 +355,23 @@ class AdminLeaderFinanceController
     return $authUser;
   }
 
+  /**
+   * Reject a jamaah the leader may not read (contract §2.1, §7.3).
+   *
+   * Phase 3.2 calls this before any row is returned. Kept here so the
+   * cross-zone message never drifts.
+   */
+  private function requireLeaderZoneMatch(array $scope, $jamaahZone)
+  {
+    if (($scope['zoneLocked'] ?? false) !== true) {
+      return;
+    }
+
+    if ($this->trimOrNull($jamaahZone) !== $this->trimOrNull($scope['zone'] ?? null)) {
+      $this->respond(401, 'failed', self::MSG_CROSS_ZONE);
+    }
+  }
+
   // =========================================================================
   // CAPABILITIES AND SCOPE BUILDERS (tasks.md §2.2, contract §6)
   // =========================================================================
@@ -228,34 +401,36 @@ class AdminLeaderFinanceController
   /**
    * Build the effective contract §6.2 `scope` block.
    *
-   * Admin: `zone` / `batch` come from the validated body (`all` default) and
-   * stay unlocked. Leader: `zona` comes from the session and is locked; body
-   * filters are ignored. `api/auth.php` never stores a batch, so a leader
-   * reports `batch: "all"` with `batchLocked: false` (decision D3).
+   * Admin: `zone` / `batch` come from the strict validators (`all` default)
+   * and stay unlocked. Leader: `zona` comes from the session and is locked;
+   * body filters are never read. `api/auth.php` never stores a batch, so a
+   * leader reports `batch: "all"` with `batchLocked: false` (decision D3).
    *
-   * @param array<string,mixed> $authUser session user
-   * @param array<string,mixed> $data     raw request body
+   * @param array<string,mixed>  $authUser session user
+   * @param array<string,mixed>  $data     raw request body
+   * @param array<string,string> $errors   first-error collector
    * @return array{zone:string,batch:string,zoneLocked:bool,batchLocked:bool}
    */
-  private function buildScope($role, array $authUser, array $data)
+  private function buildScope($role, array $authUser, array $data, &$errors)
   {
     if ($role === self::ROLE_ADMIN) {
+      // 1. admin filters are validated before the scope can be used in SQL
       return [
-        'zone' => $this->readAdminScopeValue($data, 'zone'),
-        'batch' => $this->readAdminScopeValue($data, 'batch'),
+        'zone' => $this->validateZone($data, $errors),
+        'batch' => $this->validateBatch($data, $errors),
         'zoneLocked' => false,
         'batchLocked' => false,
       ];
     }
 
-    // 1. the session zone is mandatory for a leader; blank means unassigned
+    // 2. the session zone is mandatory for a leader; blank means unassigned
     $zone = $this->trimOrNull($_SESSION['zona'] ?? ($authUser['zona'] ?? null));
 
     if ($zone === null) {
       $this->respond(401, 'failed', self::MSG_LEADER_NO_ZONE);
     }
 
-    // 2. a leader batch would come from the session only, never from the body
+    // 3. a leader batch would come from the session only, never from the body
     $batch = $this->trimOrNull($_SESSION['batch'] ?? ($authUser['batch'] ?? null));
     $batch = $batch === null ? self::FILTER_ALL : $batch;
 
@@ -267,29 +442,625 @@ class AdminLeaderFinanceController
     ];
   }
 
+  // =========================================================================
+  // VALIDATORS (tasks.md §2.3)
+  // =========================================================================
+
   /**
-   * Read an admin scope filter (`zone` / `batch`) with the `all` default.
-   *
-   * Phase 2.2 only normalizes the value to a trimmed string so downstream SQL
-   * always receives a string. The strict `A`–`F` / 20-character validation and
-   * the `400` envelope arrive with the Phase 2.3 validators; until then a
-   * non-scalar value degrades to `all` instead of breaking the request.
+   * Record only the first offending field of a request. Every validator keeps
+   * running with a safe default so the caller can answer `400` with a single
+   * `errors` entry and no partial data.
    */
-  private function readAdminScopeValue(array $data, $field)
+  private function collectError(&$errors, $field, $message)
   {
-    if (!array_key_exists($field, $data)) {
-      return self::FILTER_ALL;
+    if ($errors === []) {
+      $errors[$field] = $message;
+    }
+  }
+
+  /**
+   * Answer the contract §4.2 validation envelope when any field failed.
+   * Actions call this once, after every validator has run.
+   *
+   * @param array<string,string> $errors first-error collector
+   */
+  private function assertValidInput($errors)
+  {
+    if (is_array($errors) && $errors !== []) {
+      $this->respond(400, 'failed', self::MSG_VALIDATION, null, $errors);
+    }
+  }
+
+  /**
+   * Integer in an inclusive range. Accepts true JSON integers, integral floats,
+   * and digit-only strings; rejects booleans, arrays, fractions, and
+   * out-of-range values. Omitted, `null`, or `""` means the default; an invalid
+   * value also falls back to the default so the caller never queries with it.
+   */
+  private function validateBoundedInt($data, $field, $default, $min, $max, $message, &$errors)
+  {
+    if (!array_key_exists($field, $data) || $data[$field] === null || $data[$field] === '') {
+      return $default;
+    }
+
+    $raw = $data[$field];
+    $value = null;
+
+    if (is_int($raw)) {
+      $value = $raw;
+    } elseif (is_float($raw) && is_finite($raw) && floor($raw) === $raw) {
+      $value = (int) $raw;
+    } elseif (is_string($raw) && preg_match('/^\d+$/', trim($raw)) === 1) {
+      $value = (int) trim($raw);
+    }
+
+    if ($value === null || $value < $min || $value > $max) {
+      $this->collectError($errors, $field, $message);
+
+      return $default;
+    }
+
+    return $value;
+  }
+
+  /**
+   * Trimmed free-text search. Omitted/`null`/`""` means no filter; a non-scalar
+   * body value is `400`, and more than 100 characters is `400`.
+   */
+  private function validateSearch($data, &$errors)
+  {
+    if (!array_key_exists('search', $data) || $data['search'] === null) {
+      return '';
+    }
+
+    $raw = $data['search'];
+
+    if (!is_string($raw) && !is_int($raw) && !is_float($raw)) {
+      $this->collectError($errors, 'search', self::MSG_SEARCH_TEXT);
+
+      return '';
+    }
+
+    $search = trim((string) $raw);
+
+    if (mb_strlen($search, 'UTF-8') > self::SEARCH_MAX_LENGTH) {
+      $this->collectError($errors, 'search', self::MSG_SEARCH_LENGTH);
+    }
+
+    return $search;
+  }
+
+  /**
+   * Enum filter: omitted/`null`/`""` means the default, `all` means no filter,
+   * and any value outside the contract list is a `400`.
+   */
+  private function validateEnum($data, $field, array $allowed, $default, $message, &$errors)
+  {
+    if (!array_key_exists($field, $data) || $data[$field] === null || $data[$field] === '') {
+      return $default;
     }
 
     $value = $data[$field];
 
-    if (!is_string($value) && !is_int($value) && !is_float($value)) {
+    if (!is_string($value) || !in_array($value, $allowed, true)) {
+      $this->collectError($errors, $field, $message);
+
+      return $default;
+    }
+
+    return $value;
+  }
+
+  /**
+   * `zone` is `all` or one letter A–F. Case-sensitive per contract §7.
+   */
+  private function validateZone($data, &$errors)
+  {
+    if (!array_key_exists('zone', $data) || $data['zone'] === null || $data['zone'] === '') {
       return self::FILTER_ALL;
     }
 
-    $text = $this->trimOrNull($value);
+    $raw = $data['zone'];
 
-    return $text === null ? self::FILTER_ALL : $text;
+    if (!is_string($raw)) {
+      $this->collectError($errors, 'zone', self::MSG_ZONE);
+
+      return self::FILTER_ALL;
+    }
+
+    $zone = trim($raw);
+
+    if ($zone === '') {
+      return self::FILTER_ALL;
+    }
+
+    if (!in_array($zone, array_merge([self::FILTER_ALL], self::ZONES), true)) {
+      $this->collectError($errors, 'zone', self::MSG_ZONE);
+
+      return self::FILTER_ALL;
+    }
+
+    return $zone;
+  }
+
+  /**
+   * `batch` (kloter) is `all` or trimmed text of at most 20 characters.
+   * Numeric scalars are accepted because JSON clients may send a numeric kloter.
+   */
+  private function validateBatch($data, &$errors)
+  {
+    if (!array_key_exists('batch', $data) || $data['batch'] === null || $data['batch'] === '') {
+      return self::FILTER_ALL;
+    }
+
+    $raw = $data['batch'];
+
+    if (!is_string($raw) && !is_int($raw) && !is_float($raw)) {
+      $this->collectError($errors, 'batch', self::MSG_BATCH);
+
+      return self::FILTER_ALL;
+    }
+
+    $batch = trim((string) $raw);
+
+    if ($batch === '') {
+      return self::FILTER_ALL;
+    }
+
+    if ($batch !== self::FILTER_ALL && mb_strlen($batch, 'UTF-8') > self::BATCH_MAX_LENGTH) {
+      $this->collectError($errors, 'batch', self::MSG_BATCH);
+
+      return self::FILTER_ALL;
+    }
+
+    return $batch;
+  }
+
+  /**
+   * `period` is `all`, `YYYY-MM`, or `YYYY-Q1`–`YYYY-Q4` with a year between
+   * 1900 and 2100 inclusive (contract §7.4, §7.5).
+   */
+  private function validatePeriod($data, &$errors)
+  {
+    if (!array_key_exists('period', $data) || $data['period'] === null || $data['period'] === '') {
+      return self::FILTER_ALL;
+    }
+
+    $raw = $data['period'];
+
+    if (!is_string($raw)) {
+      $this->collectError($errors, 'period', self::MSG_PERIOD);
+
+      return self::FILTER_ALL;
+    }
+
+    $period = trim($raw);
+
+    if ($period === '' || $period === self::FILTER_ALL) {
+      return self::FILTER_ALL;
+    }
+
+    // 1. a month or a quarter, both anchored and both with a 4-digit year
+    $year = null;
+
+    if (preg_match('/^(\d{4})-(0[1-9]|1[0-2])$/', $period, $matches) === 1) {
+      $year = (int) $matches[1];
+    } elseif (preg_match('/^(\d{4})-Q([1-4])$/', $period, $matches) === 1) {
+      $year = (int) $matches[1];
+    }
+
+    if ($year === null || $year < self::YEAR_MIN || $year > self::YEAR_MAX) {
+      $this->collectError($errors, 'period', self::MSG_PERIOD);
+
+      return self::FILTER_ALL;
+    }
+
+    return $period;
+  }
+
+  /**
+   * `startDate` / `endDate`: `all` or a real `YYYY-MM-DD` calendar date.
+   *
+   * @return string the accepted date or `all`
+   */
+  private function validateIsoDate($data, $field, $message, &$errors)
+  {
+    if (!array_key_exists($field, $data) || $data[$field] === null || $data[$field] === '') {
+      return self::FILTER_ALL;
+    }
+
+    $raw = $data[$field];
+
+    if (!is_string($raw)) {
+      $this->collectError($errors, $field, $message);
+
+      return self::FILTER_ALL;
+    }
+
+    $date = trim($raw);
+
+    if ($date === '' || $date === self::FILTER_ALL) {
+      return self::FILTER_ALL;
+    }
+
+    if (!$this->isRealIsoDate($date)) {
+      $this->collectError($errors, $field, $message);
+
+      return self::FILTER_ALL;
+    }
+
+    return $date;
+  }
+
+  /**
+   * Cross-field range check: `startDate` must not be after `endDate`.
+   * The error is reported on `startDate`, matching contract §8.
+   */
+  private function validateDateRange($startDate, $endDate, &$errors)
+  {
+    if ($startDate === self::FILTER_ALL || $endDate === self::FILTER_ALL) {
+      return;
+    }
+
+    // 1. YYYY-MM-DD strings compare correctly as plain text
+    if (strcmp($startDate, $endDate) > 0) {
+      $this->collectError($errors, 'startDate', self::MSG_DATE_RANGE);
+    }
+  }
+
+  /**
+   * Real calendar date check (rejects 2025-02-30 and 2025-13-01).
+   * `all` is handled by the caller.
+   */
+  private function isRealIsoDate($value)
+  {
+    if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $value, $matches) !== 1) {
+      return false;
+    }
+
+    return checkdate((int) $matches[2], (int) $matches[3], (int) $matches[1]);
+  }
+
+  /**
+   * `page` (>= 1) and `perPage` (5–50). Both errors are collected; only the
+   * first one is reported because of `collectError()`.
+   *
+   * @return array{page:int,perPage:int}
+   */
+  private function validatePagination($data, &$errors)
+  {
+    $page = $this->validateBoundedInt(
+      $data,
+      'page',
+      1,
+      1,
+      self::MAX_SAFE_INTEGER,
+      self::MSG_PAGE,
+      $errors
+    );
+
+    $perPage = $this->validateBoundedInt(
+      $data,
+      'perPage',
+      self::PER_PAGE_DEFAULT,
+      self::PER_PAGE_MIN,
+      self::PER_PAGE_MAX,
+      self::MSG_PER_PAGE,
+      $errors
+    );
+
+    return ['page' => $page, 'perPage' => $perPage];
+  }
+
+  /**
+   * `recentLimit` for `get_finance_overview` (default 5, 1–20).
+   */
+  private function validateRecentLimit($data, &$errors)
+  {
+    return $this->validateBoundedInt(
+      $data,
+      'recentLimit',
+      self::RECENT_LIMIT_DEFAULT,
+      self::RECENT_LIMIT_MIN,
+      self::RECENT_LIMIT_MAX,
+      self::MSG_RECENT_LIMIT,
+      $errors
+    );
+  }
+
+  /**
+   * `transactionLimit` for `get_jamaah_payment_detail` (default 20, 1–50).
+   */
+  private function validateTransactionLimit($data, &$errors)
+  {
+    return $this->validateBoundedInt(
+      $data,
+      'transactionLimit',
+      self::TRANSACTION_LIMIT_DEFAULT,
+      self::TRANSACTION_LIMIT_MIN,
+      self::TRANSACTION_LIMIT_MAX,
+      self::MSG_TRANSACTION_LIMIT,
+      $errors
+    );
+  }
+
+  /**
+   * Required `userId` for `get_jamaah_payment_detail`: integer >= 1.
+   * Returns 0 when missing or invalid so the caller never queries id 0.
+   */
+  private function validateUserId($data, &$errors)
+  {
+    if (!array_key_exists('userId', $data) || $data['userId'] === null || $data['userId'] === '') {
+      $this->collectError($errors, 'userId', self::MSG_USER_ID);
+
+      return 0;
+    }
+
+    return $this->validateBoundedInt(
+      $data,
+      'userId',
+      0,
+      1,
+      self::MAX_SAFE_INTEGER,
+      self::MSG_USER_ID,
+      $errors
+    );
+  }
+
+  // =========================================================================
+  // SERIALIZATION: TIME ZONE AND NUMERIC VALUES (tasks.md §2.4)
+  // =========================================================================
+
+  /**
+   * Force the MySQL session to WIB before any finance query, so `NOW()`, date
+   * extraction, and timestamp columns agree with the `+07:00` output.
+   * Runs at most once per request.
+   */
+  private function prepareFinanceSession()
+  {
+    if ($this->financeSessionPrepared) {
+      return;
+    }
+
+    // 1. pin the database session to WIB for the whole request
+    $this->conn->exec("SET time_zone = '" . self::WIB_TIMEZONE . "'");
+
+    $this->financeSessionPrepared = true;
+  }
+
+  /**
+   * Render a DATETIME/TIMESTAMP string as ISO-8601 with an explicit `+07:00`
+   * offset. Blank values, zero dates, and unparsable input become `null`.
+   * A date without a time renders as `T00:00:00+07:00` (contract §4.4).
+   */
+  private function formatWibTimestamp($value)
+  {
+    $text = $this->nullIfBlank($value);
+
+    if ($text === null || strpos($text, '0000-00-00') === 0) {
+      return null;
+    }
+
+    // 1. parse in the fixed WIB zone, never in the PHP default time zone
+    try {
+      $timestamp = new DateTimeImmutable($text, new DateTimeZone(self::WIB_TIMEZONE));
+    } catch (Exception $e) {
+      return null;
+    }
+
+    // 2. the `P` token always emits the `+07:00` suffix
+    return $timestamp->format('Y-m-d\TH:i:sP');
+  }
+
+  /**
+   * Render a DATE string as `YYYY-MM-DD`, or `null` when absent/invalid.
+   */
+  private function formatDateOnly($value)
+  {
+    $text = $this->nullIfBlank($value);
+
+    if ($text === null || strpos($text, '0000-00-00') === 0) {
+      return null;
+    }
+
+    if (preg_match('/^\d{4}-\d{2}-\d{2}/', $text) !== 1) {
+      return null;
+    }
+
+    return substr($text, 0, 10);
+  }
+
+  /**
+   * Collapse `null`, empty, and whitespace-only values to JSON `null`, so a
+   * nullable field never emits `""`, `"NULL"`, `"-"`, or `"00:00"`.
+   */
+  private function nullIfBlank($value)
+  {
+    if ($value === null) {
+      return null;
+    }
+
+    $text = trim((string) $value);
+
+    return $text === '' ? null : $text;
+  }
+
+  /**
+   * Cast an IDR amount to `int` and assert it still fits a JSON safe integer,
+   * so `json_encode` emits an unquoted number (contract §4.4). A negative
+   * result is allowed because an organization `balance` may be negative.
+   */
+  private function toIdrInt($value, $context)
+  {
+    $amount = (int) $value;
+
+    if (abs($amount) > self::MAX_SAFE_INTEGER) {
+      throw new RuntimeException($context . ' exceeds the JSON safe integer limit.');
+    }
+
+    return $amount;
+  }
+
+  /**
+   * Cast a decimal string to `float` with a fixed precision (foreign amount
+   * max 2 decimals, exchange rate max 4), or `null` when not numeric.
+   */
+  private function toDecimalFloat($value, $precision)
+  {
+    if ($value === null || $value === '' || !is_numeric($value)) {
+      return null;
+    }
+
+    return round((float) $value, $precision);
+  }
+
+  /**
+   * `paidPercentage`-style ratio: 0–100 with one decimal, `0.0` when the whole
+   * is zero (contract §9.5).
+   */
+  private function toPercentage($part, $whole)
+  {
+    $part = (int) $part;
+    $whole = (int) $whole;
+
+    if ($whole <= 0) {
+      return 0.0;
+    }
+
+    return round($part / $whole * 100, 1);
+  }
+
+  // =========================================================================
+  // STATUS NORMALIZATION AND EFFECTIVE ROWS (tasks.md §2.5)
+  // =========================================================================
+
+  /**
+   * Map a raw source status to the contract §5.1 display status (decision D6).
+   *
+   * `corrected` is never stored and never emitted in Phase 1: it is derived
+   * here only when the caller passes `$hasCorrection = true` for a live row
+   * that still normalizes to `posted` (reserved for Phase 2 corrections).
+   * An unknown raw value fails closed to `cancelled` so it can never inflate a
+   * money total.
+   */
+  private function normalizeTransactionStatus($source, $raw, $hasCorrection = false)
+  {
+    $raw = strtolower(trim((string) $raw));
+
+    $map = $source === self::STATUS_SOURCE_JAMAAH
+      ? self::JAMAAH_STATUS_MAP
+      : self::ORGANIZATION_STATUS_MAP;
+
+    $status = $map[$raw] ?? self::DISPLAY_CANCELLED;
+
+    if ($hasCorrection === true && $status === self::DISPLAY_POSTED) {
+      return self::DISPLAY_CORRECTED;
+    }
+
+    return $status;
+  }
+
+  /**
+   * Derive one obligation status from verified payments (contract §9.3).
+   *
+   * A stored `paid` plus a non-blank `status_note` is the D2 manual override
+   * and wins without rewriting any amount. Otherwise: nothing paid → `unpaid`;
+   * paid below the amount → `partial`; paid at or above it → `paid`.
+   */
+  private function normalizeObligationStatus($amount, $paidAmount, $storedStatus = null, $statusNote = null)
+  {
+    $note = $this->nullIfBlank($statusNote);
+
+    // 1. decision D2: a manual `paid` override with a note is authoritative
+    if ($storedStatus === self::DERIVED_PAID && $note !== null) {
+      return self::DERIVED_PAID;
+    }
+
+    $amount = (int) $amount;
+    $paidAmount = (int) $paidAmount;
+
+    // 2. verified money decides the rest
+    if ($paidAmount <= 0) {
+      return self::DERIVED_UNPAID;
+    }
+
+    if ($paidAmount < $amount) {
+      return self::DERIVED_PARTIAL;
+    }
+
+    return self::DERIVED_PAID;
+  }
+
+  /**
+   * Derive the jamaah aggregate status from normalized obligations
+   * (contract §9.4): every obligation paid → `paid`; otherwise any `partial`
+   * or any `paidAmount > 0` → `partial`; otherwise `unpaid`.
+   *
+   * @param array<int,array<string,mixed>> $obligations normalized rows
+   */
+  private function normalizeJamaahAggregateStatus(array $obligations)
+  {
+    if ($obligations === []) {
+      return self::DERIVED_UNPAID;
+    }
+
+    $allPaid = true;
+    $hasPartial = false;
+    $hasAnyPaid = false;
+
+    foreach ($obligations as $obligation) {
+      $status = $obligation['status'] ?? null;
+      $paidAmount = (int) ($obligation['paidAmount'] ?? 0);
+
+      if ($status !== self::DERIVED_PAID) {
+        $allPaid = false;
+      }
+
+      if ($status === self::DERIVED_PARTIAL) {
+        $hasPartial = true;
+      }
+
+      if ($paidAmount > 0) {
+        $hasAnyPaid = true;
+      }
+    }
+
+    if ($allPaid) {
+      return self::DERIVED_PAID;
+    }
+
+    if ($hasPartial || $hasAnyPaid) {
+      return self::DERIVED_PARTIAL;
+    }
+
+    return self::DERIVED_UNPAID;
+  }
+
+  /**
+   * A displayed status counts toward money totals only when it is `posted` or
+   * `corrected` (contract §5.1, §9.1, §9.6).
+   */
+  private function isEffectiveTransactionStatus($displayStatus)
+  {
+    return $displayStatus === self::DISPLAY_POSTED || $displayStatus === self::DISPLAY_CORRECTED;
+  }
+
+  /**
+   * Only `payment_transactions.status = 'verified'` increases paid amounts
+   * (decision D5).
+   */
+  private function isEffectiveJamaahPaymentStatus($rawStatus)
+  {
+    return $rawStatus === self::PAYMENT_STATUS_VERIFIED;
+  }
+
+  /**
+   * Only `organization_transactions.status = 'posted'` counts as effective
+   * organization money (decision D5).
+   */
+  private function isEffectiveOrganizationStatus($rawStatus)
+  {
+    return $rawStatus === self::ORGANIZATION_STATUS_POSTED;
   }
 
   /**
