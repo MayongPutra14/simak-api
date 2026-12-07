@@ -50,7 +50,7 @@
 | Phase | Sub-phases | Status |
 | ----- | ---------- | ------ |
 | 0 — Decisions and mapping | 0.1–0.4 | Drafted in `tasks.md`; D1–D14 pending confirmation during Phase 1 |
-| 1 — Schema gate, migration, fixtures | 1.1–1.7 | 1.1–1.5 done (table applied locally); 1.6–1.7 next |
+| 1 — Schema gate, migration, fixtures | 1.1–1.7 | 1.1–1.7 done (table applied locally; deterministic seed applied and isolation proven) |
 | 2 — Controller foundation | 2.1–2.5 | Not started |
 | 3 — Shared read model | 3.1–3.5 | Not started |
 | 4 — Endpoints A (overview, jamaah) | 4.1–4.3 | Not started |
@@ -293,3 +293,84 @@ Constraint tests ran in a throwaway `simak_schema_verify` database created from 
 1. Phase 1.6 — create `database/seeds/finance_organization.sql` (idempotent, zones A–F, posted/pending/void rows, multi-month spread) and record expectations.
 2. Phase 1.7 — prove fixture isolation (checksums + row counts before/after, teardown, re-seed).
 3. Phase 2 — shared controller foundation (only after Phase 1 is fully closed).
+
+---
+
+## Phase 1.6–1.7 — Deterministic organization seed applied, isolation proven
+
+**Date:** 2026-12-07
+**Runtime:** MariaDB 10.4.32 (`C:\xampp\mysql\bin\mysql.exe`), database `simak_db`, session time zone `SYSTEM` (WIB).
+**Scope:** new `database/seeds/finance_organization.sql` + tracking docs. No `.php` change, no DDL, no write to any protected table.
+
+### Files touched
+
+| File | Change |
+| ---- | ------ |
+| `database/seeds/finance_organization.sql` | Created (new file, 0 deletions). 27 deterministic `organization_transactions` rows, runtime identity resolution, commented teardown, read-only self-check. |
+| `docs/finance-simak/admin-leader/tasks.md` | 1.6 and 1.7 checked off. |
+| `docs/finance-simak/admin-leader/implementation-log.md` | This entry; Phase 1 progress board updated. |
+
+### Seed design
+
+| Aspect | Decision |
+| ------ | -------- |
+| Target table | `organization_transactions` only. The 6 legacy and 4 Jamaah finance tables are never written. |
+| Idempotency | Deterministic `reference_no` + `UNIQUE uq_org_reference` + `ON DUPLICATE KEY UPDATE` on every mutable column. Running the file twice leaves 27 rows and 0 duplicate references. |
+| Identity resolution | `@admin_id` = `SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1`; `@jamaah_b` / `@jamaah_f` = lowest `users.id` with `role = 'user'` and that `zona`. No hardcoded ids, no user created. Resolved today: admin `1`, jamaah B `101`, jamaah F `117`. |
+| Reference families | `ORG-2025-MMDD-NNNN` for the stable Jan–Sep 2025 fixture; `ORG-2026-MMDD-NNNN` for posted rows inside the current 6-month WIB window (2026-08/10/12) so design 01 `monthlyActivity` is non-empty on the 2026-12 baseline. `monthlyActivity` is date-relative by contract, so both families are required. |
+| Zone coverage | Zones A–F each carry posted income **and** posted expense in 2025 and again in 2026. Zone E has no jamaah, so all its `related_user_id` values are `NULL` (no user fabricated). |
+| Status coverage | 24 `posted`, 2 `pending` (C income 5000000, E expense 2500000), 1 `void` (D expense 3100000). Pending/void rows sit in 2025-07/2025-08 so they are outside every posted total but inside `transactionCount` / `totalTransactions`. |
+| Optional links | `related_user_id` only on `ORG-2025-0210-0003` (zone B jamaah, `party_name` pulled from `users.nama_lengkap` by scalar subquery) and `ORG-2025-0610-0011` (zone F jamaah); every other row is `NULL`. `recorded_by` is `@admin_id` except `ORG-2025-0720-0013` and `ORG-2026-1204-0112`, kept `NULL` to exercise the `recordedBy: null` branch. |
+| Teardown | Commented block, limited to `reference_no LIKE 'ORG-2025-%' OR reference_no LIKE 'ORG-2026-%'`, so API-created Phase 2 rows survive. |
+
+### Expectations (self-check output, `simak_db`)
+
+| Metric | Expected | Actual |
+| ------ | -------- | ------ |
+| Seeded rows / distinct references / duplicates | 27 / 27 / 0 | 27 / 27 / 0 |
+| Rows by status (posted / pending / void) | 24 / 2 / 1 | 24 / 2 / 1 |
+| Posted income | 156000000 | 156000000 |
+| Posted expense | 67150000 | 67150000 |
+| Posted balance | 88850000 | 88850000 |
+
+Per-zone posted totals (`posted_income / posted_expense / posted_balance / any-status rows`):
+
+| Zone | Income | Expense | Balance | Rows (any status) |
+| ---- | ------ | ------- | ------- | ----------------- |
+| A | 34000000 | 12150000 | 21850000 | 4 |
+| B | 26200000 | 15650000 | 10550000 | 4 |
+| C | 26000000 | 10800000 | 15200000 | 5 |
+| D | 28600000 | 12900000 | 15700000 | 5 |
+| E | 18900000 | 6500000 | 12400000 | 5 |
+| F | 22300000 | 9150000 | 13150000 | 4 |
+
+`monthlyActivity` (posted, date-relative window 2026-07…2026-12): 2026-08 income 17200000 / expense 6300000; 2026-10 income 18600000 / expense 7700000; 2026-12 income 12200000 / expense 4100000; 2026-07/09/11 zero-filled by the API.
+
+2025 spread: one posted income + one posted expense per month Jan–Jun; pending in 2025-07 (C income, E expense); void in 2025-08 (D expense).
+
+### Verification
+
+| Check | Expected | Actual |
+| ----- | -------- | ------ |
+| Seed run #1 | 27 rows, all PASS anchors | 27 rows, 5/5 PASS |
+| Seed run #2 (idempotency) | still 27 rows, 0 duplicates, no new `id` | 27 rows, `MAX(id)` unchanged, 0 duplicates |
+| Teardown block executed | `organization_transactions` back to 0 rows | 0 rows |
+| Re-seed after teardown | 27 rows, expectations re-confirmed | 27 rows, all 5 PASS anchors PASS |
+| `CHECKSUM TABLE` on the 10 protected tables vs Phase 1.5 baseline | identical | identical: `app_settings` 2010996451, `attendances` 402448775, `events` 1814920635, `keberangkatan` 2731923509, `landing_sections` 3603662873, `users` 4201796024, `payment_items` 2942867016, `user_payment_obligations` 3542475513, `payment_transactions` 140080092, `exchange_rates` 3891002012 |
+| Row counts before vs after | unchanged | `users` 180, `keberangkatan` 179, `attendances` 1, `events` 14, `landing_sections` 7, `app_settings` 1, `payment_items` 5, `user_payment_obligations` 5, `payment_transactions` 8, `exchange_rates` 1 (identical both sides) |
+| Users / zones / obligations / transactions created or modified | none | none (checksums + counts prove it) |
+| `git status` | only the new seed + tracking docs | `?? database/seeds/finance_organization.sql`; docs modified |
+
+Note: the Phase 1.5 entry recorded `attendances` = 2 rows; the pre-seed measurement today is 1 row (`id` 44) while its checksum still equals the 1.5 baseline `402448775`. The difference predates 1.6 (captured before any seed write) and is a documentation artefact of the 1.5 entry, not a fixture side effect.
+
+### State after this batch
+
+- `simak_db`: 11 tables, 10 FKs; `organization_transactions` holds the 27 seeded rows and is **left applied** for Phase 2–4 testing.
+- All 10 protected tables byte-identical to the Phase 1.5 baseline (checksums + row counts).
+- No `.php`, DDL, migration, or schema change in this batch.
+
+### Open items
+
+1. Phase 2 — shared controller foundation (`controllers/AdminLeaderFinanceController.php`): envelope, session guard, scope resolver, validators, serializers, status normalizer.
+2. Phase 4 verification must remember `monthlyActivity` is date-relative: re-seed (or accept an empty window) if the calendar moves beyond 2027-05.
+

@@ -142,18 +142,18 @@ Exact Indonesian messages come from contract §8 verbatim; do not paraphrase.
 - **Output:** verification table (check → result) in the log.
 
 ### 1.6 Create deterministic organization fixtures
-- [ ] Create `database/seeds/finance_organization.sql` (idempotent; unique `reference_no` + `ON DUPLICATE KEY UPDATE` or guarded inserts).
-- [ ] Insert `posted` income and expense rows across zones A–F and at least three WIB months so design 01 `monthlyActivity` and design 04 zone rows are non-empty.
-- [ ] Include one `pending` and one `void` row so history status normalization and "effective rows only" totals are provable.
-- [ ] Bind `recorded_by` to an existing admin resolved at runtime (`SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1`); bind `related_user_id` to existing jamaah only where a relation is realistic, otherwise `NULL`.
-- [ ] Anchor date-relative expectations in the seed's read-only self-check queries; add a commented teardown block limited to seeded `reference_no` values.
-- [ ] Never insert into or update `users`, `keberangkatan`, `attendances`, `events`, `landing_sections`, `app_settings`, or the four Jamaah finance tables.
+- [x] Create `database/seeds/finance_organization.sql` (idempotent; unique `reference_no` + `ON DUPLICATE KEY UPDATE` or guarded inserts).
+- [x] Insert `posted` income and expense rows across zones A–F and at least three WIB months so design 01 `monthlyActivity` and design 04 zone rows are non-empty.
+- [x] Include one `pending` and one `void` row so history status normalization and "effective rows only" totals are provable.
+- [x] Bind `recorded_by` to an existing admin resolved at runtime (`SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1`); bind `related_user_id` to existing jamaah only where a relation is realistic, otherwise `NULL`.
+- [x] Anchor date-relative expectations in the seed's read-only self-check queries; add a commented teardown block limited to seeded `reference_no` values.
+- [x] Never insert into or update `users`, `keberangkatan`, `attendances`, `events`, `landing_sections`, `app_settings`, or the four Jamaah finance tables.
 - **Output:** expectations table for later verification (per-zone income/expense/balance, effective totals, 6-month matrix, history counts by status).
 
 ### 1.7 Prove fixture isolation
-- [ ] Capture `CHECKSUM TABLE` + row counts for the six legacy tables and the four Jamaah finance tables before and after the seed.
-- [ ] Run the teardown block, confirm `organization_transactions` returns to 0 rows, re-run the seed, and re-confirm the expectations table.
-- [ ] Confirm no user, zone, obligation, or transaction row was created or modified.
+- [x] Capture `CHECKSUM TABLE` + row counts for the six legacy tables and the four Jamaah finance tables before and after the seed.
+- [x] Run the teardown block, confirm `organization_transactions` returns to 0 rows, re-run the seed, and re-confirm the expectations table.
+- [x] Confirm no user, zone, obligation, or transaction row was created or modified.
 - **Output:** before/after evidence recorded in the log; seed left applied locally for Phase 3–7 testing.
 
 ---
