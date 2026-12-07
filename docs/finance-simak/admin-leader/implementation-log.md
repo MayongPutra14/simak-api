@@ -51,7 +51,7 @@
 | ----- | ---------- | ------ |
 | 0 — Decisions and mapping | 0.1–0.4 | Drafted in `tasks.md`; D1–D14 pending confirmation during Phase 1 |
 | 1 — Schema gate, migration, fixtures | 1.1–1.7 | 1.1–1.7 done (table applied locally; deterministic seed applied and isolation proven) |
-| 2 — Controller foundation | 2.1–2.5 | Not started |
+| 2 — Controller foundation | 2.1–2.5 | 2.1–2.2 done (envelope, session guard, role/zone/batch scope, capabilities); 2.3–2.5 pending |
 | 3 — Shared read model | 3.1–3.5 | Not started |
 | 4 — Endpoints A (overview, jamaah) | 4.1–4.3 | Not started |
 | 5 — Endpoints B (organization, zone, history) | 5.1–5.3 | Not started |
@@ -373,4 +373,70 @@ Note: the Phase 1.5 entry recorded `attendances` = 2 rows; the pre-seed measurem
 
 1. Phase 2 — shared controller foundation (`controllers/AdminLeaderFinanceController.php`): envelope, session guard, scope resolver, validators, serializers, status normalizer.
 2. Phase 4 verification must remember `monthlyActivity` is date-relative: re-seed (or accept an empty window) if the calendar moves beyond 2027-05.
+
+---
+
+## Phase 2.1–2.2 — Controller skeleton, response envelope, session guard, scope and capabilities
+
+**Date:** 2026-12-07
+**Runtime:** PHP 8.2.12 (CLI), MariaDB 10.4.32, database `simak_db` (`C:\xampp\mysql\bin\mysql.exe`).
+**Scope:** one new file `controllers/AdminLeaderFinanceController.php`. No entrypoint wiring, no DDL, no schema change, no write to any protected table.
+
+### Files touched
+
+| File | Change |
+| ---- | ------ |
+| `controllers/AdminLeaderFinanceController.php` | Created (new file). Envelope, generic 500 branch, entrypoint-role guard, session guard, `capabilities` / `scope` builders, payload-free scope accessor. |
+| `docs/finance-simak/admin-leader/tasks.md` | 2.1 and 2.2 checked off; the 2.2 Admin line annotated with the 2.3 strict-validation follow-up. |
+| `docs/finance-simak/admin-leader/implementation-log.md` | This entry; Phase 2 progress board updated. |
+
+### What changed
+
+- **Constructor and requires (2.1).** `__construct($dbConnection)` stores the PDO handle. The file requires only `api/auth.php`, so `getAuthenticatedUser()` stays the single session authority.
+- **`respond($statusCode, $statusText, $message, $data = null, $errors = null)`.** `200` always carries `data` (`null` → `[]`); `400` carries `errors` only when a non-empty map is passed; `401`/`500` carry `status` + `message` only. Encoding flags are `JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES`, then `exit()`.
+- **`respondServerError($context, Throwable $exception)`.** Writes `"<context>: <message>"` to `error_log` and answers `500` `{"status":"error","message":"Terjadi kesalahan pada server. Silakan coba lagi."}`; no SQL, table, or stack text reaches the client.
+- **Entrypoint role (2.2).** `resolveEntrypointRole()` maps `basename($_SERVER['SCRIPT_FILENAME'] ?? $_SERVER['SCRIPT_NAME'])` to `admin.php` → `admin` and `leader.php` → `leader`. Any other mount point fails closed with the generic `500` envelope plus an `error_log` line, so a mis-mounted controller can never guess a role.
+- **Session guard.** `requireSessionRole($expectedRole)` calls `getAuthenticatedUser($this->conn)` first; no/expired session or a deleted user → `401` `Sesi login tidak valid, silakan login kembali.`; a role mismatch answers `401` `Endpoint ini hanya dapat diakses oleh admin.` on `admin.php` or `Endpoint ini hanya dapat diakses oleh leader.` on `leader.php`.
+- **Payload-free accessor.** Public `getFinanceContext($data)` returns `['user' => <session row>, 'role' => 'admin'|'leader', 'capabilities' => [...], 'scope' => [...]]`. Every Phase 4/5 action must call it before reading a body field or running a query. Body `leader_id`, `user_id`, `zone`, and `batch` are never used to identify the caller.
+- **`capabilities` (contract §6.1).** Admin `{role:"admin", canManage:true, canViewAllZones:true, canViewAuditLog:true, writeActionsEnabled:false}`; Leader `{role:"leader", canManage:false, canViewAllZones:false, canViewAuditLog:false, writeActionsEnabled:false}`.
+- **`scope` (contract §6.2).** Admin: `zone`/`batch` read from the body, trimmed, `all` default, `zoneLocked:false`, `batchLocked:false`. Leader: `zone` from `$_SESSION['zona']` (refreshed from `users.zona`), `batch` from `$_SESSION['batch']` only → `all` today with `batchLocked:false` (D3), `zoneLocked:true`; blank `zona` → `401` `Akun leader belum memiliki zona yang ditetapkan. Hubungi admin.` A non-`all` session batch would set `batchLocked:true`.
+- **Deferred by design.** `readAdminScopeValue()` currently only normalizes to a trimmed string so downstream SQL always receives a string; the strict zone/batch `400` validation is Phase 2.3, as are the serializers (2.4) and the status normalizer (2.5). No action methods exist yet, so no query can run before scope resolution.
+
+### Verification
+
+Temporary CLI harness in the OS temp directory (one PHP process per case because `respond()` exits), removed afterwards; the session file `sess_simakfinancetest` was deleted too.
+
+| Check | Expected | Actual |
+| ----- | -------- | ------ |
+| `php -l controllers/AdminLeaderFinanceController.php` | no syntax errors | `No syntax errors detected` |
+| No session, `admin.php` | `401` `/ Sesi login tidak valid, silakan login kembali.` | match |
+| Admin session on `leader.php` | `401` `/ Endpoint ini hanya dapat diakses oleh leader.` | match |
+| Leader session on `admin.php` | `401` `/ Endpoint ini hanya dapat diakses oleh admin.` | match |
+| Unrecognized entrypoint (`other.php`) | generic `500`, no data/errors | match, cause only in `error_log` |
+| Leader with blank `zona` (guard exercised directly) | `401` `/ Akun leader belum memiliki zona yang ditetapkan. Hubungi admin.` | match |
+| Admin, empty body | `capabilities` all-true + `writeActionsEnabled:false`; `scope {zone:"all",batch:"all",zoneLocked:false,batchLocked:false}` | match |
+| Admin, body `{zone:"A", batch:" 14 "}` | `scope {zone:"A",batch:"14",... unlocked}` | match (batch trimmed) |
+| Leader (id 296, zona `F`), body `{zone:"B", batch:"99"}` | `scope {zone:"F",batch:"all",zoneLocked:true,batchLocked:false}` | match — body filters ignored |
+| Leader + `$_SESSION['batch']="14"` (builder exercised directly) | `scope {zone:"F",batch:"14",zoneLocked:true,batchLocked:true}` | match |
+| Envelope `200` with `data: null` | `{"status":"success","message":"…","data":[]}` | match |
+| Envelope `400` | `status:"failed"` + exactly one `errors` key | match (`errors.perPage`) |
+| Envelope `401` | no `data`, no `errors` | match |
+| Envelope `500` | generic Indonesian message, cause on stderr/`error_log` | match |
+| `CHECKSUM TABLE` on the 10 protected tables | unchanged vs Phase 1 baselines | identical (`app_settings` 2010996451, `attendances` 402448775, `events` 1814920635, `keberangkatan` 2731923509, `landing_sections` 3603662873, `users` 4201796024, `payment_items` 2942867016, `user_payment_obligations` 3542475513, `payment_transactions` 140080092, `exchange_rates` 3891002012) |
+| Temp harness / session file removed | 0 leftovers in repo or `C:\xampp\tmp` | 0 |
+| `git status --porcelain` | only the new controller + tracking docs | `?? controllers/AdminLeaderFinanceController.php` + docs |
+
+### State after this batch
+
+- `controllers/AdminLeaderFinanceController.php` exists with the envelope, session guard, entrypoint role, and `capabilities` / `scope` builders; no action is routed and no endpoint is wired.
+- `api/admin.php`, `api/leader.php`, `api/user.php`, `controllers/JamaahFinanceController.php`, `api/auth.php`, `database/` are byte-identical; `simak_db` is byte-identical (checksums above).
+- `simak_db` still 11 tables / 10 FKs, with the 27 seeded `organization_transactions` rows left applied for later phases.
+
+### Open items
+
+1. Phase 2.3 — strict input validators (bounded int, search, enum, zone, batch, period, ISO date, pagination, `userId`, `transactionLimit`, `startDate` ≤ `endDate`), replacing the temporary lenient `readAdminScopeValue()` normalization.
+2. Phase 2.4 — `SET time_zone = '+07:00'` plus `formatWibTimestamp()`, `formatDateOnly()`, `nullIfBlank()`, `toIdrInt()`, `toDecimalFloat()`.
+3. Phase 2.5 — role/all/zone/effective-status constants, `normalizeTransactionStatus()`, effective-row predicates.
+4. Phase 4/5 actions must call `getFinanceContext($data)` first and echo its `capabilities` / `scope` on every `200`.
+
 

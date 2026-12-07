@@ -161,19 +161,19 @@ Exact Indonesian messages come from contract §8 verbatim; do not paraphrase.
 ## Phase 2 — Shared controller foundation (no endpoints yet)
 
 ### 2.1 Controller skeleton and response envelope
-- [ ] Create `controllers/AdminLeaderFinanceController.php`: constructor receives the PDO connection; `require_once __DIR__ . '/../api/auth.php'` only.
-- [ ] Add private `respond($statusCode, $statusText, $message, $data = null, $errors = null)`: `data` on `200` only (never `null`, `[]` when empty), `errors` on `400` only, nothing extra on `401`/`500`.
-- [ ] Use `JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES`; `500` copy is the fixed Indonesian message and the real cause goes to `error_log` only.
+- [x] Create `controllers/AdminLeaderFinanceController.php`: constructor receives the PDO connection; `require_once __DIR__ . '/../api/auth.php'` only.
+- [x] Add private `respond($statusCode, $statusText, $message, $data = null, $errors = null)`: `data` on `200` only (never `null`, `[]` when empty), `errors` on `400` only, nothing extra on `401`/`500`.
+- [x] Use `JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES`; `500` copy is the fixed Indonesian message and the real cause goes to `error_log` only.
 - **Output:** envelope behaviour matches contract §4.1–§4.3 and the Jamaah envelope already proven in production.
 
 ### 2.2 Session guard, role resolution, and scope resolver
-- [ ] Call `getAuthenticatedUser($this->conn)` before reading any payload field.
-- [ ] No session/expired/deleted user → `401` "Sesi login tidak valid, silakan login kembali."
-- [ ] Resolve the expected role per entrypoint (`admin` for `admin.php`, `leader` for `leader.php`) and answer the exact §8 `401` message on mismatch.
-- [ ] Leader: take `zona` from the session, ignore body `zone`/`batch`, and answer `401` when `zona` is blank.
-- [ ] Admin: read validated `zone`/`batch` from the body (`all` default).
-- [ ] Build `scope` = `{ zone, batch, zoneLocked, batchLocked }` per contract §6.2 (leader: zone locked, batch `all` + unlocked per D3).
-- [ ] Build `capabilities` = `{ role, canManage, canViewAllZones, canViewAuditLog, writeActionsEnabled: false }` per contract §6.1.
+- [x] Call `getAuthenticatedUser($this->conn)` before reading any payload field.
+- [x] No session/expired/deleted user → `401` "Sesi login tidak valid, silakan login kembali."
+- [x] Resolve the expected role per entrypoint (`admin` for `admin.php`, `leader` for `leader.php`) and answer the exact §8 `401` message on mismatch.
+- [x] Leader: take `zona` from the session, ignore body `zone`/`batch`, and answer `401` when `zona` is blank.
+- [x] Admin: read validated `zone`/`batch` from the body (`all` default). *(Now: trimmed string + `all` default; the strict `A`–`F` / ≤20-char `400` validation lands in 2.3.)*
+- [x] Build `scope` = `{ zone, batch, zoneLocked, batchLocked }` per contract §6.2 (leader: zone locked, batch `all` + unlocked per D3).
+- [x] Build `capabilities` = `{ role, canManage, canViewAllZones, canViewAuditLog, writeActionsEnabled: false }` per contract §6.1.
 - **Output:** both metadata objects available to every action; no query can run before scope resolution.
 
 ### 2.3 Strict input validators
