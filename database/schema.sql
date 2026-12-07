@@ -135,6 +135,29 @@ CREATE TABLE `landing_sections` (
 -- --------------------------------------------------------
 
 --
+-- Table structure for table `organization_transactions`
+--
+
+CREATE TABLE `organization_transactions` (
+  `id` int(11) unsigned NOT NULL,
+  `reference_no` varchar(30) NOT NULL,
+  `zone` char(1) NOT NULL,
+  `type` enum('income','expense') NOT NULL,
+  `amount_idr` bigint(20) unsigned NOT NULL,
+  `description` varchar(255) NOT NULL,
+  `party_name` varchar(150) DEFAULT NULL,
+  `related_user_id` int(11) DEFAULT NULL,
+  `occurred_at` datetime NOT NULL,
+  `status` enum('posted','pending','void') NOT NULL DEFAULT 'posted',
+  `notes` varchar(255) DEFAULT NULL,
+  `recorded_by` int(11) DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- --------------------------------------------------------
+
+--
 -- Table structure for table `payment_items`
 --
 
@@ -287,6 +310,17 @@ ALTER TABLE `exchange_rates`
   ADD UNIQUE KEY `uq_pair_date` (`base_currency`,`quote_currency`,`rate_date`);
 
 --
+-- Indexes for table `organization_transactions`
+--
+ALTER TABLE `organization_transactions`
+  ADD PRIMARY KEY (`id`),
+  ADD UNIQUE KEY `uq_org_reference` (`reference_no`),
+  ADD KEY `idx_zone_date` (`zone`,`occurred_at`),
+  ADD KEY `idx_type_status` (`type`,`status`),
+  ADD KEY `fk_org_user` (`related_user_id`),
+  ADD KEY `fk_org_actor` (`recorded_by`);
+
+--
 -- Indexes for table `payment_items`
 --
 ALTER TABLE `payment_items`
@@ -355,6 +389,12 @@ ALTER TABLE `exchange_rates`
   MODIFY `id` int(11) unsigned NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=1;
 
 --
+-- AUTO_INCREMENT for table `organization_transactions`
+--
+ALTER TABLE `organization_transactions`
+  MODIFY `id` int(11) unsigned NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=1;
+
+--
 -- AUTO_INCREMENT for table `payment_items`
 --
 ALTER TABLE `payment_items`
@@ -388,6 +428,13 @@ ALTER TABLE `attendances`
 --
 ALTER TABLE `keberangkatan`
   ADD CONSTRAINT `keberangkatan_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE;
+
+--
+-- Constraints for table `organization_transactions`
+--
+ALTER TABLE `organization_transactions`
+  ADD CONSTRAINT `fk_org_user` FOREIGN KEY (`related_user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  ADD CONSTRAINT `fk_org_actor` FOREIGN KEY (`recorded_by`) REFERENCES `users` (`id`) ON DELETE SET NULL;
 
 --
 -- Constraints for table `payment_transactions`

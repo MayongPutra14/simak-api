@@ -50,7 +50,7 @@
 | Phase | Sub-phases | Status |
 | ----- | ---------- | ------ |
 | 0 — Decisions and mapping | 0.1–0.4 | Drafted in `tasks.md`; D1–D14 pending confirmation during Phase 1 |
-| 1 — Schema gate, migration, fixtures | 1.1–1.7 | **Blocked at 1.2** (approval required before any DDL) |
+| 1 — Schema gate, migration, fixtures | 1.1–1.7 | 1.1–1.5 done (table applied locally); 1.6–1.7 next |
 | 2 — Controller foundation | 2.1–2.5 | Not started |
 | 3 — Shared read model | 3.1–3.5 | Not started |
 | 4 — Endpoints A (overview, jamaah) | 4.1–4.3 | Not started |
@@ -123,3 +123,173 @@ Existing table counts to confirm at the same time: 10 tables in `simak_db` (6 le
 1. Phase 1.1 — confirm schema facts and MariaDB capabilities (read-only).
 2. Phase 1.2 — present the DDL and rationale, then wait for explicit approval before writing `database/migrations.sql` or touching `database/schema.sql`.
 3. Phase 1.6/1.7 — define the organization fixture expectations and re-capture the protected-table baselines before seeding.
+
+---
+
+## Phase 1.1 — Schema audit, session/zone resolution, DDL confirmation proposal
+
+**Date:** 2026-12-07
+**Runtime:** MariaDB 10.4.32 (`C:\xampp\mysql\bin\mysql.exe`), database `simak_db`. Read-only queries only.
+**Scope:** Audit only. No DDL, no `database/migrations.sql` / `database/schema.sql` edit, no `.php` change, no seed run.
+
+### Files touched
+
+| File | Change |
+| ---- | ------ |
+| `docs/finance-simak/admin-leader/tasks.md` | Sub-phase 1.1 checked off; 1.2 annotated as "presented, awaiting approval". |
+| `docs/finance-simak/admin-leader/implementation-log.md` | This entry. |
+
+### Schema facts (measured via `information_schema` + `SHOW TABLES`)
+
+| Fact | Value |
+| ---- | ----- |
+| Server | `10.4.32-MariaDB` — supports `ENUM`, `BIGINT UNSIGNED`, additive InnoDB FKs |
+| Tables in `simak_db` | 10 = 6 legacy + 4 Jamaah finance; `organization_transactions` absent |
+| Foreign keys | 8 (3 legacy + 5 Jamaah finance) |
+| `users.id` | `int(11)` **signed**, `NO` null, `PRI` |
+| `users.nama_lengkap` | `varchar(150) NOT NULL` |
+| `users.nomor_porsi` | `varchar(50) NOT NULL`, unique |
+| `users.role` | `enum('admin','user','leader') NULL` |
+| `users.zona` | `enum('A','B','C','D','E','F') NULL` — letters only, no `"Zona A"` text |
+| `keberangkatan.kloter` | `varchar(50) NULL` |
+| `keberangkatan.status_jamaah` | `enum('aktif','alumni') NULL` |
+| Existing finance tables | `payment_items`, `user_payment_obligations`, `payment_transactions`, `exchange_rates` — shapes match `database/schema.sql`; **no change needed** |
+
+Data observed (read-only): 1 admin, 1 leader (zone set), 178 jamaah; jamaah by zone A 44, B 35, C 32, D 48, E 0, F 18, `NULL` 1. Zone E currently has no jamaah — the zero-filled `get_zone_finance_summary` case stays testable.
+
+### Session / role / zone resolution
+
+| Layer | Behaviour |
+| ----- | --------- |
+| `api/login.php` | On success sets `$_SESSION['user_id']`, `$_SESSION['role']`, `$_SESSION['zona']`; the response echoes `role` and `zone`. |
+| `api/auth.php::getAuthenticatedUser()` | Starts the session, reads `user_id`, re-queries `users` for `id, nama_lengkap, role, zona`, refreshes `$_SESSION['role'|'zona']`, returns `null` for a missing/deleted user. |
+| `api/admin.php` / `api/leader.php` | Require `api/auth.php` but **never call** `getAuthenticatedUser()`; every existing action trusts the payload. No `batch`/kloter value is ever stored in the session. |
+| Consequence for this feature | The shared controller must own the guard: `admin` role on `admin.php`, `leader` role on `leader.php`, blank leader `zona` → `401`, body `zone`/`batch` ignored for leaders. Leader `batch` therefore resolves to `"all"` with `batchLocked: false` (D3); Admin `batch` maps to `keberangkatan.kloter` (D2). |
+
+### DDL proposal presented (not executed)
+
+Table `organization_transactions`, additive only, matching the signed `users.id` convention (contract §10.2 draft corrected per D1):
+
+| Column | Type | Null | Notes |
+| ------ | ---- | ---- | ----- |
+| `id` | `int(11) unsigned` | no | `AUTO_INCREMENT`, PK |
+| `reference_no` | `varchar(30)` | no | unique per table |
+| `zone` | `char(1)` | no | `A`–`F` |
+| `type` | `enum('income','expense')` | no | drives `direction` |
+| `amount_idr` | `bigint(20) unsigned` | no | raw IDR integer, never float |
+| `description` | `varchar(255)` | no | free text |
+| `party_name` | `varchar(150)` | yes | source/recipient |
+| `related_user_id` | `int(11)` | yes | **signed** FK → `users.id`, `ON DELETE SET NULL` |
+| `occurred_at` | `datetime` | no | WIB business date/time |
+| `status` | `enum('posted','pending','void')` | no | default `posted`; no `corrected` value (D12) |
+| `notes` | `varchar(255)` | yes | |
+| `recorded_by` | `int(11)` | yes | **signed** FK → `users.id`, `ON DELETE SET NULL` |
+| `created_at` / `updated_at` | `datetime` | no | `CURRENT_TIMESTAMP`, `ON UPDATE CURRENT_TIMESTAMP` |
+
+Indexes/FKs: `PRIMARY KEY (id)`, `UNIQUE KEY uq_org_reference (reference_no)`, `KEY idx_zone_date (zone, occurred_at)`, `KEY idx_type_status (type, status)`, `fk_org_user (related_user_id)`, `fk_org_actor (recorded_by)`. Engine `InnoDB`, charset `utf8mb4` / `utf8mb4_general_ci`.
+
+Why it cannot be avoided: `get_organization_finance` and `get_zone_finance_summary` need zone-scoped income/expense rows with amount, description, party, optional related jamaah, actor, and a normalizable status. None of the 10 existing tables holds organizational cash flow, and the four Jamaah finance tables are contractually frozen; reusing `payment_transactions` would violate BR-01/BR-13/BR-14.
+
+### Verification
+
+| Check | Expected | Actual |
+| ----- | -------- | ------ |
+| Tables after audit | 10, no `organization_transactions` | 10, absent |
+| Foreign keys | 8 | 8 |
+| `users.id` type | signed `int(11)` | confirmed |
+| `users.zona` shape | `enum('A'–'F') NULL` | confirmed |
+| `keberangkatan.kloter` | `varchar(50) NULL` | confirmed |
+| Entrypoint session guard | none today | confirmed in both files |
+| DDL executed | none | none |
+| `database/migrations.sql` / `database/schema.sql` | unchanged | unchanged (migration file still the 4 Jamaah tables only) |
+
+### State after this batch
+
+- Audit complete; Phase 1.1 checked off in `tasks.md`.
+- Schema still 10 tables / 8 FKs; the new table exists only as a proposal.
+- `git status` shows only the `docs/finance-simak/admin-leader/` tracking files.
+
+### Open items
+
+1. **Awaiting explicit user approval** for the `organization_transactions` DDL (Phase 1.2). Nothing in 1.3–1.7 may run before it.
+2. After approval: append the block to `database/migrations.sql`, mirror it in `database/schema.sql`, apply locally, then build the seed and isolation evidence (1.3–1.7).
+
+---
+
+## Phase 1.3–1.5 — Approved DDL appended, mirrored, applied, and verified
+
+**Date:** 2026-12-07
+**Runtime:** MariaDB 10.4.32 (`C:\xampp\mysql\bin\mysql.exe`), database `simak_db`; scratch database `simak_schema_verify` (dropped afterwards).
+**Scope:** `database/migrations.sql`, `database/schema.sql`, plus tracking docs. No `.php` change, no seed, no data write in `simak_db`.
+
+### Files touched
+
+| File | Change |
+| ---- | ------ |
+| `database/migrations.sql` | +55 / −0. New date-stamped block: `CREATE TABLE organization_transactions` + `ALTER TABLE … AUTO_INCREMENT`. Appended after the Jamaah finance section. |
+| `database/schema.sql` | +47 / −0. New table block placed alphabetically after `landing_sections`, plus its index, `AUTO_INCREMENT`, and constraint sections. |
+| `docs/finance-simak/admin-leader/tasks.md` | 1.2 approved; 1.3–1.5 checked off. |
+| `docs/finance-simak/admin-leader/implementation-log.md` | This entry. |
+
+### Applied DDL (as approved)
+
+| Column | Type | Null | Notes |
+| ------ | ---- | ---- | ----- |
+| `id` | `int(11) unsigned` | no | `AUTO_INCREMENT`, PK |
+| `reference_no` | `varchar(30)` | no | `uq_org_reference` |
+| `zone` | `char(1)` | no | `A`–`F` |
+| `type` | `enum('income','expense')` | no | drives `direction` |
+| `amount_idr` | `bigint(20) unsigned` | no | never `FLOAT`/`DOUBLE` |
+| `description` | `varchar(255)` | no | free text |
+| `party_name` | `varchar(150)` | yes | source/recipient |
+| `related_user_id` | `int(11)` | yes | signed FK → `users.id`, `ON DELETE SET NULL` |
+| `occurred_at` | `datetime` | no | WIB business date/time |
+| `status` | `enum('posted','pending','void')` | no | default `posted`; no `corrected` |
+| `notes` | `varchar(255)` | yes | |
+| `recorded_by` | `int(11)` | yes | signed FK → `users.id`, `ON DELETE SET NULL` |
+| `created_at` / `updated_at` | `datetime` | no | `CURRENT_TIMESTAMP`, `ON UPDATE CURRENT_TIMESTAMP` |
+
+Keys: `PRIMARY KEY (id)`, `UNIQUE KEY uq_org_reference (reference_no)`, `KEY idx_zone_date (zone, occurred_at)`, `KEY idx_type_status (type, status)`, `KEY fk_org_user (related_user_id)`, `KEY fk_org_actor (recorded_by)`; constraints `fk_org_user` and `fk_org_actor`. Engine `InnoDB`, `utf8mb4` / `utf8mb4_general_ci`.
+
+Apply method: the appended block was extracted from `migrations.sql` and piped to `mysql.exe` (the earlier 4-table block is already applied and is not replayable as a whole). The block is additive only.
+
+### Verification
+
+Baseline captured **before** the DDL: `CHECKSUM TABLE` for all 10 existing tables, full `information_schema` column/index/FK snapshot, and row counts.
+
+| Check | Expected | Result |
+| ----- | -------- | ------ |
+| Table created | 11 tables in `simak_db` | 11 |
+| Foreign keys | 10 | 10 |
+| Columns/types/nullability | Match the approved table | Match (`SHOW CREATE TABLE` + `information_schema`) |
+| `id` | `int(11) unsigned AUTO_INCREMENT` | confirmed |
+| `amount_idr` | `bigint(20) unsigned` | confirmed |
+| `related_user_id` / `recorded_by` | signed `int(11)` NULL | confirmed |
+| `status` default | `posted` | confirmed |
+| Unique `reference_no` | duplicate rejected | errno 1062 `Duplicate entry 'ORG-SCRATCH-0001' for key 'uq_org_reference'` |
+| Unknown `related_user_id` | FK rejected | errno 1452 `fk_org_user` |
+| Unknown `recorded_by` | FK rejected | errno 1452 `fk_org_actor` |
+| `ON DELETE SET NULL` | linked id becomes `NULL` after user delete | `310` → `NULL` (scratch DB only) |
+| Defaults on insert | `status = posted`, `created_at` filled | `posted`, non-null |
+| `schema.sql` re-import | 11 tables, 10 FKs, 0 errors | 11 / 10 |
+| Scratch database | dropped afterwards | dropped |
+| `CHECKSUM TABLE` on 10 existing tables | identical before vs after | identical (`users` 4201796024, `keberangkatan` 2731923509, `attendances` 402448775, `events` 1814920635, `landing_sections` 3603662873, `app_settings` 2010996451, `payment_items` 2942867016, `user_payment_obligations` 3542475513, `payment_transactions` 140080092, `exchange_rates` 3891002012) |
+| Column/index/FK snapshot of existing tables | no change | identical diff after normalizing line endings and excluding the new table |
+| Row counts | unchanged | `users` 180, `keberangkatan` 179, `attendances` 2, `events` 14, `landing_sections` 7, `app_settings` 1, `payment_items` 5, `user_payment_obligations` 5, `payment_transactions` 8, `exchange_rates` 1 |
+| `git diff --numstat database/` | additions only | `55 0 database/migrations.sql`, `47 0 database/schema.sql` |
+| `organization_transactions` in `simak_db` | empty, `AUTO_INCREMENT = 1` | 0 rows, 1 |
+
+Constraint tests ran in a throwaway `simak_schema_verify` database created from `database/schema.sql`, so `simak_db` never received test rows or test users.
+
+### State after this batch
+
+- `simak_db`: 11 tables, 10 foreign keys; `organization_transactions` present and empty.
+- The 6 legacy tables and 4 Jamaah finance tables are byte-identical in structure and data (checksums + snapshot diff + row counts).
+- `migrations.sql` / `schema.sql` changes are strictly additive.
+- No `.php` file, seed, or entrypoint was touched.
+
+### Open items
+
+1. Phase 1.6 — create `database/seeds/finance_organization.sql` (idempotent, zones A–F, posted/pending/void rows, multi-month spread) and record expectations.
+2. Phase 1.7 — prove fixture isolation (checksums + row counts before/after, teardown, re-seed).
+3. Phase 2 — shared controller foundation (only after Phase 1 is fully closed).

@@ -105,35 +105,40 @@ Exact Indonesian messages come from contract §8 verbatim; do not paraphrase.
 > **Hard checkpoint.** Nothing in `1.3`–`1.7` may run until the user explicitly approves the DDL in `1.2`. No `.php` code is written in Phase 1.
 
 ### 1.1 Confirm schema facts and the additive-table plan
-- [ ] Re-read `database/schema.sql`; record `users.id` (`int(11)` signed), `users.nama_lengkap`, `users.nomor_porsi`, `users.zona`, `users.role`, `keberangkatan.kloter`/`status_jamaah`.
-- [ ] Record the exact current shape of `payment_items`, `user_payment_obligations`, `payment_transactions`, `exchange_rates`; confirm none of them needs a change.
-- [ ] Confirm `organization_transactions` does not already exist in the local database and is absent from `database/schema.sql`.
-- [ ] Confirm the local MariaDB version supports `ENUM`, `BIGINT UNSIGNED`, and additive InnoDB FKs.
+- [x] Re-read `database/schema.sql`; record `users.id` (`int(11)` signed), `users.nama_lengkap`, `users.nomor_porsi`, `users.zona`, `users.role`, `keberangkatan.kloter`/`status_jamaah`.
+- [x] Record the exact current shape of `payment_items`, `user_payment_obligations`, `payment_transactions`, `exchange_rates`; confirm none of them needs a change.
+- [x] Confirm `organization_transactions` does not already exist in the local database and is absent from `database/schema.sql`.
+- [x] Confirm the local MariaDB version supports `ENUM`, `BIGINT UNSIGNED`, and additive InnoDB FKs.
+- [x] Confirm how Admin/Leader identity, role, and zone are resolved: `api/login.php` seeds `$_SESSION['user_id'|'role'|'zona']`; `api/auth.php::getAuthenticatedUser()` re-reads `id`, `nama_lengkap`, `role`, `zona` from `users` per request; **neither `api/admin.php` nor `api/leader.php` calls it today**, so the new shared controller must own the session/role/zone guard.
+- [x] Confirm `users.zona` is `enum('A','B','C','D','E','F') NULL` (no `"Zona A"` text) and that `api/auth.php` never sets a batch — `keberangkatan.kloter` remains the only kloter source.
 - **Output:** a short facts table in the log entry for this batch (types + "no change needed" statements).
 
 ### 1.2 CONFIRMATION CHECKPOINT — one additive table (approval required)
-- [ ] Present the exact `CREATE TABLE organization_transactions` DDL from contract §10.2 to the user, together with the D1 signedness correction (`related_user_id`/`recorded_by` → `INT(11) NULL`) and the reason (`users.id` is signed; errno 150 precedent).
-- [ ] State the rationale explicitly: design 02/04/05 need organization income/expense rows with zone, type, amount, description, party, related jamaah, recorded actor, and a status the unified history can normalize.
-- [ ] State the blast radius: 1 new table, 1 primary key, 1 unique key, 2 secondary keys, 2 FKs to `users.id`; **zero** statements touching the six legacy tables or the four Jamaah finance tables.
-- [ ] Obtain explicit user approval in the conversation. **Do not execute any DDL before that approval.**
+
+> **Approved 2026-12-07.** The DDL, rationale, and blast radius were presented and the user explicitly approved (signed `INT(11)` for `related_user_id`/`recorded_by`, `BIGINT UNSIGNED` for `amount_idr`). Applied in 1.3–1.5.
+
+- [x] Present the exact `CREATE TABLE organization_transactions` DDL from contract §10.2 to the user, together with the D1 signedness correction (`related_user_id`/`recorded_by` → `INT(11) NULL`) and the reason (`users.id` is signed; errno 150 precedent).
+- [x] State the rationale explicitly: design 02/04/05 need organization income/expense rows with zone, type, amount, description, party, related jamaah, recorded actor, and a status the unified history can normalize.
+- [x] State the blast radius: 1 new table, 1 primary key, 1 unique key, 2 secondary keys, 2 FKs to `users.id`; **zero** statements touching the six legacy tables or the four Jamaah finance tables.
+- [x] Obtain explicit user approval in the conversation. **Do not execute any DDL before that approval.**
 - **Output:** approval recorded in the log; the DDL text frozen for 1.3.
 
 ### 1.3 Append the approved DDL to the migration log
-- [ ] Append the approved `CREATE TABLE organization_transactions` (plus `AUTO_INCREMENT`/index/constraint statements in the file's existing style) to `database/migrations.sql` with a `2026-12-07` date comment.
-- [ ] Keep money as `BIGINT UNSIGNED`; never `FLOAT`/`DOUBLE`. `zone` stores `A`–`F` only.
-- [ ] Add no `corrected` enum value and no audit/correction table (D12).
+- [x] Append the approved `CREATE TABLE organization_transactions` (plus `AUTO_INCREMENT`/index/constraint statements in the file's existing style) to `database/migrations.sql` with a `2026-12-07` date comment.
+- [x] Keep money as `BIGINT UNSIGNED`; never `FLOAT`/`DOUBLE`. `zone` stores `A`–`F` only.
+- [x] Add no `corrected` enum value and no audit/correction table (D12).
 - **Output:** additive-only migration block, replay-safe, no `DROP`/`TRUNCATE`/`ALTER` on protected tables.
 
 ### 1.4 Mirror the table into the canonical dump
-- [ ] Add the same table to `database/schema.sql` in phpMyAdmin dump style (backticked identifiers, `ENGINE=InnoDB`, `utf8mb4`, separate index/`AUTO_INCREMENT`/constraint sections, alphabetical placement).
-- [ ] Do not modify any existing table block, index block, or FK block in that file.
+- [x] Add the same table to `database/schema.sql` in phpMyAdmin dump style (backticked identifiers, `ENGINE=InnoDB`, `utf8mb4`, separate index/`AUTO_INCREMENT`/constraint sections, alphabetical placement).
+- [x] Do not modify any existing table block, index block, or FK block in that file.
 - **Output:** `schema.sql` remains a full re-importable dump (11 tables).
 
 ### 1.5 Apply and verify locally
-- [ ] Apply the new block to `simak_db` via phpMyAdmin import or `mysql.exe`.
-- [ ] Verify the table exists with the approved columns/types/nullability, both FKs resolve to `users.id`, and `reference_no` rejects a duplicate (errno 1062).
-- [ ] Verify an insert with an unknown `related_user_id`/`recorded_by` is rejected (errno 1452) and that `ON DELETE SET NULL` is in place.
-- [ ] Re-import `database/schema.sql` into a scratch database and confirm 0 errors, then drop the scratch database.
+- [x] Apply the new block to `simak_db` via phpMyAdmin import or `mysql.exe`.
+- [x] Verify the table exists with the approved columns/types/nullability, both FKs resolve to `users.id`, and `reference_no` rejects a duplicate (errno 1062).
+- [x] Verify an insert with an unknown `related_user_id`/`recorded_by` is rejected (errno 1452) and that `ON DELETE SET NULL` is in place.
+- [x] Re-import `database/schema.sql` into a scratch database and confirm 0 errors, then drop the scratch database.
 - **Output:** verification table (check → result) in the log.
 
 ### 1.6 Create deterministic organization fixtures
