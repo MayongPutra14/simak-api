@@ -52,9 +52,9 @@
 | 0 — Decisions and mapping | 0.1–0.4 | Drafted in `tasks.md`; D1–D14 pending confirmation during Phase 1 |
 | 1 — Schema gate, migration, fixtures | 1.1–1.7 | 1.1–1.7 done (table applied locally; deterministic seed applied and isolation proven) |
 | 2 — Controller foundation | 2.1–2.5 | Complete: envelope, session guard, role/zone/batch scope, capabilities, strict validators, serializers, status authority |
-| 3 — Shared read model | 3.1–3.5 | Not started |
-| 4 — Endpoints A (overview, jamaah) | 4.1–4.3 | Not started |
-| 5 — Endpoints B (organization, zone, history) | 5.1–5.3 | Not started |
+| 3 — Shared read model | 3.1–3.5 | Partly done: 3.3 complete; 3.1 aggregate + 3.4 ledger merge + 3.5 zones/periods/month matrix landed for this batch; 3.2 and the remaining 3.4/3.5 items open |
+| 4 — Endpoints A (overview, jamaah) | 4.1–4.3 | 4.1 done; 4.2–4.3 not started |
+| 5 — Endpoints B (organization, zone, history) | 5.1–5.3 | 5.1 done; 5.2–5.3 not started |
 | 6 — Entrypoint wiring | 6.1–6.3 | Not started |
 | 7 — Verification | 7.1–7.7 | Not started |
 | 8 — Handoff and acceptance | 8.1–8.2 | Not started |
@@ -542,3 +542,76 @@ Temporary CLI harness in the OS temp directory (one PHP process per case because
 
 
 
+## Phase 3.1/3.3/3.5 + 4.1/5.1 — First shared read-model batch and the two read actions
+
+**Date:** 2026-12-07
+**Runtime:** PHP 8.2.12 CLI (`C:/xampp/php/php.exe`), MariaDB `simak_db` via `mysql.exe`; no Apache request (actions called directly, Phase 6 wiring still pending)
+**Scope:** `controllers/AdminLeaderFinanceController.php` plus the two tracking docs. No entrypoint, schema, seed, or non-finance file was touched.
+
+### Files touched
+
+| File | Change |
+| ---- | ------ |
+| `controllers/AdminLeaderFinanceController.php` | Added `getFinanceOverview()`, `getOrganizationFinance()`, `withoutBatchFilter()`, the shared query helpers, the organization read model, `buildPilgrimSummary()`, `buildMonthlyActivity()`, the `LedgerRow` mappers/merge, and `buildZoneFilterOptions()`. |
+| `docs/finance-simak/admin-leader/tasks.md` | Ticked 3.3, 4.1, 5.1; added batch notes to 3.1, 3.4, 3.5 describing exactly what landed and what stays open. |
+| `docs/finance-simak/admin-leader/implementation-log.md` | This entry; progress board rows 3–5 updated. |
+
+### What changed
+
+**Actions (both roles, session-scoped).** `getFinanceOverview()` resolves the caller and scope through `getFinanceContext()` *before* any payload field is read, then validates only `recentLimit` (default `5`, integer `1–20`). `getOrganizationFinance()` strips `batch` (`withoutBatchFilter()`) so an action with no kloter filter neither validates nor echoes one, then validates `search`, `type`, `zone`, `period`, `page`, `perPage`. Validation order stays zone-first (`zone`/`batch` are collected by `getFinanceContext()` → `buildScope()` before the action fields), and `assertValidInput()` still returns the first offending field only.
+
+**Money separation.** `pilgrimSummary` is built from `buildPilgrimSummary()`: `users` → `user_payment_obligations` → a subquery that pre-aggregates `payment_transactions WHERE status = 'verified'` per obligation. Pre-aggregating before the join is what makes `totalPaid` impossible to inflate; no `payment_items` join exists in the aggregate, so an inactive item (BR-09) cannot drop a row. The D2 override (`status = 'paid'` with a non-blank `status_note`) is applied per obligation through `normalizeObligationStatus()`, then the jamaah aggregate through `normalizeJamaahAggregateStatus()`. `organizationSummary` reads `organization_transactions` only and sums `posted` rows, so pilgrim money can never become organization income (BR-01/BR-13/BR-14). `batch` narrows only `pilgrimSummary`, via the D2 `ORDER BY (status_jamaah = 'aktif') DESC, id DESC LIMIT 1` subquery.
+
+**Organization read model.** One predicate builder (`buildOrganizationWhere()`) feeds the summary, the page, and the period list. Filters append in a fixed order — zone scope, `type`, WIB `period` half-open range (`resolvePeriodBounds()`), literal `search` — and every value is bound by name. `search` escapes `\`, `%`, `_` (`buildLikePattern()`) and uses `LIKE … ESCAPE '\'` with a distinct parameter per column, so `%` and `_` match literally. `summary` ignores filters; `filteredSummary`, `items`, and `pagination` follow them. `transactionCount` counts rows of any status; money counts `posted` only. `void` normalizes to `cancelled` via the Phase 2 authority, never by string rewrite.
+
+**Window, ordering, and options.** `buildMonthlyActivity()` anchors to the current WIB month (never the PHP default zone), emits exactly six ascending zero-filled months, and reads organization rows only. `recentTransactions` fetches `recentLimit` rows from each source, maps both to the §6.6 `LedgerRow`, sorts `occurredAt DESC, id DESC`, and slices; any status is included per contract §7.1. `filterOptions.zones` is A–F for an admin and the locked session zone for a leader; `filterOptions.periods` is `DISTINCT DATE_FORMAT(occurred_at, '%Y-%m')` descending from the scoped rows. `pagination.totalPages` is `0` when `total = 0`, and a page past the last row returns `items: []`.
+
+### Verification
+
+Temporary CLI harness (one PHP process per case because `respond()` exits), removed afterwards together with its session files. Every case ran against the applied `simak_db` seed.
+
+| Case | Expected | Actual |
+| ---- | -------- | ------ |
+| Admin overview defaults | `pilgrimSummary` 58,000,000 / 37,000,000 / 21,000,000, 63.8%, 1 jamaah partial | match; org 156,000,000 / 67,150,000 / 88,850,000 |
+| `monthlyActivity` | 6 entries 2026-07 … 2026-12, org only | match (2026-08 17.2M/6.3M, 2026-10 18.6M/7.7M, 2026-12 12.2M/4.1M) |
+| Admin `zone: "A"` | pilgrim unchanged, org 34,000,000 / 12,150,000 / 21,850,000 | match; recent list includes `SEED-TRX-2025-0006` (jamaah source merged) |
+| Admin `zone: "B"` | pilgrim 0 (no obligations in B), org 26,200,000 / 15,650,000 / 10,550,000 | match |
+| Admin `batch: "14"` | `pilgrimSummary` narrowed to 0 (user 43's kloter is blank → D2 `null`), org totals unchanged | match |
+| `recentLimit` 1 / 20 | slice 1 / 20 rows, same order | match |
+| `recentLimit` `0` / `21` / `1.5` | `400`, `recentLimit harus bilangan bulat antara 1 dan 20.` | match |
+| `zone: "G"`, 21-char `batch` | `400`, one error key | match |
+| Org defaults | `summary` = `filteredSummary`, 27 rows, `totalPages` 3 | match; `items` 10, first `ORG-2026-1204-0112` |
+| Org `perPage: 50` / `page: 4` | 27 items / `items: []` with `totalPages: 3` | match |
+| Org `type: "expense"` | filtered 0 / 67,150,000 / −67,150,000, 14 rows | match (negative balance preserved as int) |
+| Org `period: "2025-Q1"` / `"2026-12"` | 6 rows 58M/27.7M / 4 rows 12.2M/4.1M | match |
+| Org `search: "manasik"` | 7 rows, 27M/29.1M/−2.1M | match |
+| Org `search: "%"` and `"_"` | literal, 0 rows (no wildcard behaviour) | match |
+| Org `search: "' OR 1=1 --"` / `"\\"` | literal, 0 rows, no SQL error | match |
+| Org `zone: "B"` | 4 rows, 26.2M/15.65M/10.55M, `filterOptions.periods` 2 | match |
+| Org `batch: "zzz"` | stripped: scope `batch: "all"`, 27 rows | match |
+| Org invalid `type` / `period` / `page` / `perPage` / `zone` | `400` with the exact §8 message | match |
+| Leader 296 overview with body `zone: "B"`, `batch: "14"` | scope `F` / `all`, `zoneLocked: true`; org 22.3M/9.15M/13.15M | match |
+| Leader org defaults / body `zone: "A"` | scope `F`, 4 rows, `filterOptions.zones` `["F"]` | match |
+| Leader overview with body `zone: "G"` | ignored, `200` | match |
+| Admin session on `leader.php` / leader on `admin.php` / no session | `401` role message / `401` role message / `401` session message | match |
+| `recentTransactions` any status | zone C shows `pending`; zone D shows `void` → `cancelled` | match |
+| `php -l controllers/AdminLeaderFinanceController.php` | no syntax errors | `No syntax errors detected` |
+| Grep `INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|TRUNCATE` | 0 matches | 0 |
+| Grep `number_format`, `"Rp"`, `rtrim`, `$data['user_id']`, `$data['leader_id']` | 0 matches | 0 |
+| `CHECKSUM TABLE` on the 10 protected tables | unchanged vs Phase 1 baseline | identical (all 10 values match) |
+| Temp harness / session files removed | 0 leftovers | removed |
+| `git status --porcelain` | controller + 2 tracking docs only | `M controllers/AdminLeaderFinanceController.php`, `M docs/.../tasks.md`, `M docs/.../implementation-log.md` |
+
+### State after this batch
+
+- Two actions are callable and contract-shaped for both roles: `get_finance_overview` (§7.1) and `get_organization_finance` (§7.4). Nothing is routed yet — `api/admin.php` and `api/leader.php` are byte-identical, so the actions are only reachable through Phase 6.
+- The shared read model now owns: named-parameter execution, WIB period bounds, escaped literal search, the organization predicate/summary/page/period readers, the pre-aggregated pilgrim summary, the 6-month matrix, and the `LedgerRow` mappers/merge.
+- `simak_db` is byte-identical: all 10 protected-table checksums match, and the 27 seeded `organization_transactions` rows are unchanged (no writes were executed).
+- The remaining `Obligation` / `AdminTransaction` detail normalizers (3.2), the jamaah list query (4.2), and the merged-history filters/pagination (3.4/5.3) are still open.
+
+### Open items
+
+1. Phase 3.2 — `Obligation` and `AdminTransaction` detail normalizers, plus the leader cross-zone check before the detail payload is returned.
+2. Phase 4.2 — jamaah list query reusing the 3.1 aggregate, with `filterOptions.batches` derived from scoped rows.
+3. Phase 5.2/5.3 — zone summary (zero-filled A–F) and the merged history list with `search`/`type`/`status`/date-range filters and its own summaries.
+4. Phase 6 — additive `case` blocks + `require_once` on both entrypoints; until then the two new actions have no HTTP route.

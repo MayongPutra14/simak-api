@@ -208,6 +208,8 @@ Exact Indonesian messages come from contract §8 verbatim; do not paraphrase.
 - [ ] Exclude jamaah with zero obligations.
 - **Output:** one query shape reusable by 4.1 and 4.2; no N+1 per jamaah.
 
+> **Batch 1 (2026-12-07):** the scoped per-obligation aggregate landed as `buildPilgrimSummary()` for §7.1 — verified-only sums pre-grouped per obligation, D2 override, zero-obligation jamaah excluded, zone + D2 batch predicate in SQL. The derived `batch` column, `lastPaymentAt`, and the per-jamaah row projection stay open for 4.2.
+
 ### 3.2 Obligation and transaction fetcher for the detail action
 - [ ] Fetch one jamaah's obligations with the verified aggregate, joined to `payment_items`, **without** an `is_active` filter (BR-09).
 - [ ] Normalize to the contract §6.7 `Obligation` shape (identical to the Jamaah contract).
@@ -217,10 +219,10 @@ Exact Indonesian messages come from contract §8 verbatim; do not paraphrase.
 - **Output:** detail payload builder with `transactionsTotal` counting all rows and `transactions` sliced to `transactionLimit`.
 
 ### 3.3 Organization transaction fetcher and normalizer
-- [ ] Query `organization_transactions` joined to `users` (actor) and LEFT JOIN `users` (related jamaah).
-- [ ] Apply leader `t.zone = :session_zone`, admin `(:zone = 'all' OR t.zone = :zone)`, `type`, WIB `period`, and escaped literal search in SQL before `LIMIT`.
-- [ ] Normalize to contract §6.5 `OrganizationTransaction` (`occurredAt` at `00:00:00+07:00` when no time is captured, `direction` from `type`, `relatedJamaah` only when the user still exists).
-- [ ] Build scoped `summary` (`totalIncome`, `totalExpense`, `balance`, `transactionCount`) from effective rows only, plus `filteredSummary`.
+- [x] Query `organization_transactions` joined to `users` (actor) and LEFT JOIN `users` (related jamaah).
+- [x] Apply leader `t.zone = :session_zone`, admin `(:zone = 'all' OR t.zone = :zone)`, `type`, WIB `period`, and escaped literal search in SQL before `LIMIT`.
+- [x] Normalize to contract §6.5 `OrganizationTransaction` (`occurredAt` at `00:00:00+07:00` when no time is captured, `direction` from `type`, `relatedJamaah` only when the user still exists).
+- [x] Build scoped `summary` (`totalIncome`, `totalExpense`, `balance`, `transactionCount`) from effective rows only, plus `filteredSummary`.
 - **Output:** org list rows + both summaries with counts that equal `pagination.total`.
 
 ### 3.4 Ledger mapping, merge, and pagination helpers
@@ -230,6 +232,8 @@ Exact Indonesian messages come from contract §8 verbatim; do not paraphrase.
 - [ ] Ensure `search`, `type`, `status`, and inclusive WIB date range filter the merged list, while `batch` is never accepted here.
 - **Output:** one merge helper used by 4.1 `recentTransactions` and 5.3 history.
 
+> **Batch 1 (2026-12-07):** both `LedgerRow` mappers (`jamaah_payment` and `organization_income`/`organization_expense`) plus the merge, `occurredAt DESC, id DESC` sort, and slice landed for §7.1 `recentTransactions`. The merged-list pagination, the history summaries, and the search/status/date-range filters stay open for 5.3.
+
 ### 3.5 Filter options and month matrix builders
 - [ ] `filterOptions.zones`: A–F for Admin, session zone only for Leader.
 - [ ] `filterOptions.batches`: derived from scoped jamaah rows (Admin) / visible session scope (Leader); never hardcoded.
@@ -237,16 +241,20 @@ Exact Indonesian messages come from contract §8 verbatim; do not paraphrase.
 - [ ] `monthlyActivity`: exactly 6 ascending WIB months ending at the current month, zero-filled from organization rows only.
 - **Output:** DB-derived option lists, no literals beyond the fixed zone alphabet.
 
+> **Batch 1 (2026-12-07):** `filterOptions.zones`, `filterOptions.periods`, and the zero-filled 6-month `monthlyActivity` landed. `filterOptions.batches` stays open for 4.2.
+
 ---
 
 ## Phase 4 — Endpoints A: overview and jamaah views
 
 ### 4.1 `get_finance_overview`
-- [ ] Public `getFinanceOverview($data)`; validate `zone`, `batch`, `recentLimit` (Admin fields; leader values ignored).
-- [ ] Assemble `capabilities`, `scope`, `pilgrimSummary` (batch-narrowed), `organizationSummary` (zone-scoped), `monthlyActivity`, `recentTransactions`.
-- [ ] Ensure `pilgrimSummary` uses verified rows only and `organizationSummary` never includes pilgrim payments (BR-01/BR-13/BR-14).
-- [ ] Sort `recentTransactions` by `occurredAt DESC, id DESC` and slice to `recentLimit`; empty list → `[]`.
+- [x] Public `getFinanceOverview($data)`; validate `zone`, `batch`, `recentLimit` (Admin fields; leader values ignored).
+- [x] Assemble `capabilities`, `scope`, `pilgrimSummary` (batch-narrowed), `organizationSummary` (zone-scoped), `monthlyActivity`, `recentTransactions`.
+- [x] Ensure `pilgrimSummary` uses verified rows only and `organizationSummary` never includes pilgrim payments (BR-01/BR-13/BR-14).
+- [x] Sort `recentTransactions` by `occurredAt DESC, id DESC` and slice to `recentLimit`; empty list → `[]`.
 - **Output:** contract §7.1 payload; `monthlyActivity` always 6 entries.
+
+> **Batch 1 (2026-12-07):** implemented as `getFinanceOverview()`. Scope resolves before any payload field; `recentLimit` defaults to 5 and rejects non-integers/out-of-range; `batch` narrows only `pilgrimSummary`; leader body `zone`/`batch` are ignored. CLI-verified for Admin (all/zones A–F, batch, recentLimit 1/20) and Leader zone F.
 
 ### 4.2 `get_jamaah_payment_summary`
 - [ ] Public `getJamaahPaymentSummary($data)`; validate `search`, `zone`, `batch`, `status`, `page`, `perPage`.
@@ -268,10 +276,12 @@ Exact Indonesian messages come from contract §8 verbatim; do not paraphrase.
 ## Phase 5 — Endpoints B: organization, zone summary, history
 
 ### 5.1 `get_organization_finance`
-- [ ] Public `getOrganizationFinance($data)`; validate `search`, `type`, `zone`, `period`, `page`, `perPage`.
-- [ ] Return scoped `summary`, `filteredSummary`, `items`, `filterOptions`, `pagination` from the 3.3 fetcher.
-- [ ] Order `occurredAt DESC, id DESC`; empty result → `items: []`, `totalPages: 0`; `balance` may be negative.
+- [x] Public `getOrganizationFinance($data)`; validate `search`, `type`, `zone`, `period`, `page`, `perPage`.
+- [x] Return scoped `summary`, `filteredSummary`, `items`, `filterOptions`, `pagination` from the 3.3 fetcher.
+- [x] Order `occurredAt DESC, id DESC`; empty result → `items: []`, `totalPages: 0`; `balance` may be negative.
 - **Output:** contract §7.4 payload with `transactionCount == pagination.total`.
+
+> **Batch 1 (2026-12-07):** implemented as `getOrganizationFinance()`. `batch` is stripped before scope resolution (no kloter filter on this action); `summary` ignores filters while `filteredSummary`/`items`/`pagination` follow them; `page` past the last row returns `items: []`. CLI-verified for Admin (filters, literal `%`/`_`/quote search) and Leader zone F.
 
 ### 5.2 `get_zone_finance_summary`
 - [ ] Public `getZoneFinanceSummary($data)`; validate `zone` and `period`.

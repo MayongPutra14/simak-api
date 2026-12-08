@@ -23,9 +23,17 @@
  * `normalizeTransactionStatus()` (decision D6), `normalizeObligationStatus()`
  * (D2 override), the jamaah aggregate status, and the effective-row predicates.
  *
- * No endpoint is routed yet. The row-shape normalizers (`Obligation`,
- * `AdminTransaction`, `OrganizationTransaction`, `LedgerRow`) belong to
- * Phases 3.2–3.4 and must reuse the primitives defined here.
+ * Phase 3.1–3.5 (tasks.md §3.1, §3.3–§3.5): the first shared read-model batch.
+ * `buildPilgrimSummary()` pre-aggregates `verified` pilgrim money per obligation
+ * so a multi-join can never inflate `totalPaid`; `fetchOrganizationSummary()`,
+ * `fetchOrganizationPage()`, `normalizeOrganizationRow()`, and
+ * `buildMonthlyActivity()` own the organization reads; `buildRecentTransactions()`
+ * maps both sources to the ledger row shape. This batch mounts
+ * `get_finance_overview` (contract §7.1) and `get_organization_finance`
+ * (contract §7.4); the remaining actions and the entrypoint wiring stay pending.
+ *
+ * The `Obligation` / `AdminTransaction` detail normalizers (Phase 3.2) and the
+ * jamaah list query (Phase 4.2) must reuse the primitives defined here.
  *
  * Contract rules encoded here:
  * - `data` is present on `200` only; error responses never carry partial data.
@@ -244,6 +252,146 @@ class AdminLeaderFinanceController
       'capabilities' => $this->buildCapabilities($expectedRole),
       'scope' => $this->buildScope($expectedRole, $authUser, is_array($data) ? $data : [], $errors),
     ];
+  }
+
+  /**
+   * Build the design 01 financial overview (contract §7.1).
+   *
+   * `pilgrimSummary` counts `verified` pilgrim money and is the only block
+   * narrowed by `batch`; `organizationSummary`, `monthlyActivity`, and
+   * `recentTransactions` stay zone-scoped, because pilgrim payments never
+   * become organization income (BR-01/BR-13/BR-14).
+   */
+  public function getFinanceOverview($data)
+  {
+    // 0. a missing body must behave like an empty one, never a type error
+    $data = is_array($data) ? $data : [];
+
+    // 1. resolve the caller and the effective scope before any payload field is read
+    $errors = [];
+    $context = $this->getFinanceContext($data, $errors);
+    $scope = $context['scope'];
+
+    // 2. recentLimit is the only field left; admin zone/batch were validated with the scope
+    $recentLimit = $this->validateRecentLimit($data, $errors);
+    $this->assertValidInput($errors);
+
+    try {
+      // 3. pin the connection to WIB before the first date-sensitive query
+      $this->prepareFinanceSession();
+
+      // 4. organization totals are read from organization_transactions only
+      $organizationTotals = $this->fetchOrganizationSummary($scope, []);
+
+      $this->respond(200, 'success', 'Ringkasan keuangan berhasil diambil.', [
+        'capabilities' => $context['capabilities'],
+        'scope' => $scope,
+        'pilgrimSummary' => $this->buildPilgrimSummary($scope),
+        'organizationSummary' => [
+          'totalIncome' => $organizationTotals['totalIncome'],
+          'totalExpense' => $organizationTotals['totalExpense'],
+          'balance' => $organizationTotals['balance'],
+        ],
+        'monthlyActivity' => $this->buildMonthlyActivity($scope),
+        'recentTransactions' => $this->buildRecentTransactions($scope, $recentLimit),
+      ]);
+    } catch (Throwable $e) {
+      $this->respondServerError('Failed to build the admin/leader finance overview', $e);
+    }
+  }
+
+  /**
+   * Build the design 02 organization finance list (contract §7.4).
+   *
+   * `summary` stays unfiltered inside the caller's zone scope; every filter
+   * narrows `filteredSummary`, `items`, and `pagination` only. Organization rows
+   * carry no kloter, so `batch` is stripped before the shared scope resolver and
+   * can never narrow or break this action.
+   */
+  public function getOrganizationFinance($data)
+  {
+    // 0. a missing body must behave like an empty one, never a type error
+    $data = is_array($data) ? $data : [];
+
+    // 1. resolve the caller and the effective scope before any payload field is read
+    $errors = [];
+    $context = $this->getFinanceContext($this->withoutBatchFilter($data), $errors);
+    $scope = $context['scope'];
+
+    // 2. validate the list filters; this action deliberately has no batch filter
+    $search = $this->validateSearch($data, $errors);
+    $type = $this->validateEnum(
+      $data,
+      'type',
+      self::ORGANIZATION_TYPES,
+      self::FILTER_ALL,
+      self::MSG_TYPE_ORGANIZATION,
+      $errors
+    );
+    $period = $this->validatePeriod($data, $errors);
+    $pagination = $this->validatePagination($data, $errors);
+    $this->assertValidInput($errors);
+
+    try {
+      // 3. pin the connection to WIB before the period and date queries
+      $this->prepareFinanceSession();
+
+      $filters = ['search' => $search, 'type' => $type, 'period' => $period];
+
+      // 4. the header cards ignore the filters; the footer follows them
+      $summary = $this->fetchOrganizationSummary($scope, []);
+      $filteredSummary = $this->fetchOrganizationSummary($scope, $filters);
+
+      // 5. pagination counts the matching rows, not the page size
+      $total = $filteredSummary['transactionCount'];
+      $totalPages = $total > 0 ? (int) ceil($total / $pagination['perPage']) : 0;
+
+      // 6. a page past the last row (or an empty result) yields items: []
+      $items = [];
+
+      if ($total > 0 && $pagination['page'] <= $totalPages) {
+        $offset = ($pagination['page'] - 1) * $pagination['perPage'];
+        $items = $this->fetchOrganizationPage($scope, $filters, $pagination['perPage'], $offset);
+      }
+
+      $this->respond(200, 'success', 'Daftar keuangan organisasi berhasil diambil.', [
+        'capabilities' => $context['capabilities'],
+        'scope' => $scope,
+        'summary' => $summary,
+        'filteredSummary' => $filteredSummary,
+        'items' => array_values($items),
+        'filterOptions' => [
+          'zones' => $this->buildZoneFilterOptions($scope),
+          'periods' => $this->fetchOrganizationPeriods($scope),
+        ],
+        'pagination' => [
+          'page' => $pagination['page'],
+          'perPage' => $pagination['perPage'],
+          'total' => $total,
+          'totalPages' => $totalPages,
+        ],
+      ]);
+    } catch (Throwable $e) {
+      $this->respondServerError('Failed to build the organization finance list', $e);
+    }
+  }
+
+  /**
+   * Drop `batch` from the payload before the shared scope resolver runs, so an
+   * action without a kloter filter neither validates nor echoes one.
+   *
+   * @param mixed $data raw request body
+   * @return array<string,mixed>
+   */
+  private function withoutBatchFilter($data)
+  {
+    if (!is_array($data)) {
+      return [];
+    }
+
+    unset($data['batch']);
+
+    return $data;
   }
 
   // =========================================================================
@@ -1061,6 +1209,671 @@ class AdminLeaderFinanceController
   private function isEffectiveOrganizationStatus($rawStatus)
   {
     return $rawStatus === self::ORGANIZATION_STATUS_POSTED;
+  }
+
+  // =========================================================================
+  // SHARED QUERY PLUMBING (tasks.md §3.1–§3.5)
+  // =========================================================================
+
+  /**
+   * Prepare and run one read-only statement with named parameters.
+   *
+   * Integer values are bound as `PDO::PARAM_INT`, so `LIMIT` / `OFFSET` stay
+   * numeric. Every finance read goes through here, so no user input ever reaches
+   * the SQL text (contract §3).
+   *
+   * @param array<string,mixed> $params named parameters without the leading colon
+   * @return array<int,array<string,mixed>>
+   */
+  private function fetchAllRows($sql, array $params)
+  {
+    $statement = $this->conn->prepare($sql);
+
+    foreach ($params as $name => $value) {
+      $statement->bindValue(
+        ':' . $name,
+        $value,
+        is_int($value) ? PDO::PARAM_INT : PDO::PARAM_STR
+      );
+    }
+
+    $statement->execute();
+
+    return $statement->fetchAll(PDO::FETCH_ASSOC);
+  }
+
+  /**
+   * Turn a validated `period` into a half-open WIB datetime range, so the
+   * `(zone, occurred_at)` index stays usable instead of a formatted comparison.
+   *
+   * @param string $period `all`, `YYYY-MM`, or `YYYY-Qn`
+   * @return array{start:string,end:string}|null
+   */
+  private function resolvePeriodBounds($period)
+  {
+    if ($period === self::FILTER_ALL) {
+      return null;
+    }
+
+    $wib = new DateTimeZone(self::WIB_TIMEZONE);
+    $start = null;
+
+    // 1. a month starts on day 1 and ends one month later
+    if (preg_match('/^(\d{4})-(\d{2})$/', (string) $period, $matches) === 1) {
+      $start = new DateTimeImmutable($matches[1] . '-' . $matches[2] . '-01 00:00:00', $wib);
+      $end = $start->modify('+1 month');
+    } elseif (preg_match('/^(\d{4})-Q([1-4])$/', (string) $period, $matches) === 1) {
+      // 2. a quarter starts on the first month of Q1–Q4 and spans three months
+      $startMonth = (((int) $matches[2]) - 1) * 3 + 1;
+      $start = new DateTimeImmutable(sprintf('%s-%02d-01 00:00:00', $matches[1], $startMonth), $wib);
+      $end = $start->modify('+3 months');
+    }
+
+    if ($start === null) {
+      return null;
+    }
+
+    return [
+      'start' => $start->format('Y-m-d H:i:s'),
+      'end' => $end->format('Y-m-d H:i:s'),
+    ];
+  }
+
+  /**
+   * Escape the LIKE metacharacters so `search` stays a literal substring
+   * (decision D7); `%`, `_`, and `\` are never wildcards.
+   */
+  private function buildLikePattern($search)
+  {
+    // 1. the backslash has to be escaped first, then the two wildcards
+    $escaped = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], (string) $search);
+
+    return '%' . $escaped . '%';
+  }
+
+  // =========================================================================
+  // ORGANIZATION LEDGER READ MODEL (tasks.md §3.3, §3.5)
+  // =========================================================================
+
+  /**
+   * Build the SQL predicate shared by every organization read.
+   *
+   * A leader scope arrives locked as `scope.zone`, so the same `t.zone = :zone`
+   * clause covers both roles; an admin `all` adds no clause. Filters are appended
+   * in a fixed order and bound by name, never interpolated.
+   *
+   * @param array<string,mixed> $scope   resolved scope
+   * @param array<string,mixed> $filters `search`, `type`, `period`
+   * @param array<string,mixed> $params  collected bindings
+   */
+  private function buildOrganizationWhere(array $scope, array $filters, array &$params)
+  {
+    $clauses = [];
+
+    // 1. the zone scope: admin `all` means every zone, a leader is locked to the session zone
+    $zone = $this->trimOrNull($scope['zone'] ?? null);
+
+    if ($zone !== null && $zone !== self::FILTER_ALL) {
+      $clauses[] = 't.zone = :zoneFilter';
+      $params['zoneFilter'] = $zone;
+    }
+
+    // 2. `type` is an exact enum comparison
+    $type = $filters['type'] ?? self::FILTER_ALL;
+
+    if ($type !== self::FILTER_ALL) {
+      $clauses[] = 't.type = :typeFilter';
+      $params['typeFilter'] = $type;
+    }
+
+    // 3. `period` is a WIB range, inclusive at the start and exclusive at the end
+    $bounds = $this->resolvePeriodBounds($filters['period'] ?? self::FILTER_ALL);
+
+    if ($bounds !== null) {
+      $clauses[] = 't.occurred_at >= :periodStart AND t.occurred_at < :periodEnd';
+      $params['periodStart'] = $bounds['start'];
+      $params['periodEnd'] = $bounds['end'];
+    }
+
+    // 4. `search` matches description, party, or reference as a literal substring
+    $search = (string) ($filters['search'] ?? '');
+
+    if ($search !== '') {
+      $pattern = $this->buildLikePattern($search);
+      $clauses[] = "(
+        t.description LIKE :searchDescription ESCAPE '\\\\'
+        OR t.party_name LIKE :searchParty ESCAPE '\\\\'
+        OR t.reference_no LIKE :searchReference ESCAPE '\\\\'
+      )";
+      $params['searchDescription'] = $pattern;
+      $params['searchParty'] = $pattern;
+      $params['searchReference'] = $pattern;
+    }
+
+    return $clauses === [] ? '1 = 1' : implode(' AND ', $clauses);
+  }
+
+  /**
+   * Aggregate one organization summary: money from effective (`posted`) rows
+   * only, `transactionCount` from rows of any status (contract §7.4).
+   *
+   * `corrected` is derived in Phase 2 and never stored, so `posted` is the only
+   * effective raw status today (decision D12).
+   *
+   * @param array<string,mixed> $scope   resolved scope
+   * @param array<string,mixed> $filters `search`, `type`, `period`; empty for the header
+   * @return array{totalIncome:int,totalExpense:int,balance:int,transactionCount:int}
+   */
+  private function fetchOrganizationSummary(array $scope, array $filters)
+  {
+    $params = [];
+    $where = $this->buildOrganizationWhere($scope, $filters, $params);
+
+    // 1. pending and void rows must never reach a money total
+    $sql = "
+      SELECT
+        COALESCE(SUM(CASE WHEN t.type = 'income' AND t.status = 'posted' THEN t.amount_idr ELSE 0 END), 0) AS total_income,
+        COALESCE(SUM(CASE WHEN t.type = 'expense' AND t.status = 'posted' THEN t.amount_idr ELSE 0 END), 0) AS total_expense,
+        COUNT(*) AS transaction_count
+      FROM organization_transactions t
+      WHERE {$where}
+    ";
+
+    $rows = $this->fetchAllRows($sql, $params);
+    $row = $rows[0] ?? [];
+
+    $totalIncome = $this->toIdrInt($row['total_income'] ?? 0, 'organization total income');
+    $totalExpense = $this->toIdrInt($row['total_expense'] ?? 0, 'organization total expense');
+
+    return [
+      'totalIncome' => $totalIncome,
+      'totalExpense' => $totalExpense,
+      'balance' => $totalIncome - $totalExpense,
+      'transactionCount' => (int) ($row['transaction_count'] ?? 0),
+    ];
+  }
+
+  /**
+   * Fetch one page of organization rows, newest `occurred_at` first, and
+   * normalize each row to the contract §6.5 shape.
+   *
+   * @param array<string,mixed> $scope   resolved scope
+   * @param array<string,mixed> $filters `search`, `type`, `period`
+   * @param int                 $limit   page size
+   * @param int                 $offset  zero-based row offset
+   * @return array<int,array<string,mixed>>
+   */
+  private function fetchOrganizationPage(array $scope, array $filters, $limit, $offset)
+  {
+    $params = [];
+    $where = $this->buildOrganizationWhere($scope, $filters, $params);
+    $params['rowLimit'] = (int) $limit;
+    $params['rowOffset'] = (int) $offset;
+
+    // 1. LEFT JOIN keeps a deleted actor or jamaah as null instead of dropping the row
+    $sql = "
+      SELECT
+        t.id,
+        t.reference_no,
+        t.zone,
+        t.type,
+        t.amount_idr,
+        t.description,
+        t.party_name,
+        t.related_user_id,
+        t.occurred_at,
+        t.status,
+        t.notes,
+        actor.nama_lengkap AS recorded_by_name,
+        related.nama_lengkap AS related_full_name
+      FROM organization_transactions t
+      LEFT JOIN users actor ON actor.id = t.recorded_by
+      LEFT JOIN users related ON related.id = t.related_user_id
+      WHERE {$where}
+      ORDER BY t.occurred_at DESC, t.id DESC
+      LIMIT :rowLimit OFFSET :rowOffset
+    ";
+
+    $rows = $this->fetchAllRows($sql, $params);
+    $items = [];
+
+    // 2. normalize before responding so the raw DB enum never leaks
+    foreach ($rows as $row) {
+      $items[] = $this->normalizeOrganizationRow($row);
+    }
+
+    return $items;
+  }
+
+  /**
+   * Map one `organization_transactions` row to the contract §6.5 shape:
+   * `void` becomes `cancelled`, `direction` follows `type`, and `relatedJamaah`
+   * is only present while the linked account still exists.
+   *
+   * @param array<string,mixed> $row joined row
+   * @return array<string,mixed>
+   */
+  private function normalizeOrganizationRow(array $row)
+  {
+    $type = (string) $row['type'];
+    $occurredAt = $this->formatWibTimestamp($row['occurred_at']);
+    $relatedFullName = $this->nullIfBlank($row['related_full_name']);
+
+    return [
+      'id' => (int) $row['id'],
+      'referenceNo' => (string) $row['reference_no'],
+      'occurredAt' => $occurredAt,
+      'date' => $occurredAt === null ? null : substr($occurredAt, 0, 10),
+      'type' => $type,
+      'description' => (string) $row['description'],
+      'party' => $this->nullIfBlank($row['party_name']),
+      'amount' => $this->toIdrInt($row['amount_idr'], 'organization amount'),
+      'direction' => $type === 'expense' ? 'out' : 'in',
+      'relatedJamaah' => $relatedFullName === null ? null : [
+        'userId' => (int) $row['related_user_id'],
+        'fullName' => $relatedFullName,
+      ],
+      'zone' => (string) $row['zone'],
+      'status' => $this->normalizeTransactionStatus(self::STATUS_SOURCE_ORGANIZATION, $row['status']),
+      'notes' => $this->nullIfBlank($row['notes']),
+      'recordedBy' => $this->nullIfBlank($row['recorded_by_name']),
+    ];
+  }
+
+  /**
+   * Distinct `YYYY-MM` periods of the caller's zone scope, newest first.
+   * Derived from the rows, never hardcoded (contract §7.4).
+   *
+   * @param array<string,mixed> $scope resolved scope
+   * @return array<int,string>
+   */
+  private function fetchOrganizationPeriods(array $scope)
+  {
+    $params = [];
+    $where = $this->buildOrganizationWhere($scope, [], $params);
+
+    // 1. any status counts here: the select must stay usable for every filter
+    $sql = "
+      SELECT DISTINCT DATE_FORMAT(t.occurred_at, '%Y-%m') AS period_key
+      FROM organization_transactions t
+      WHERE {$where}
+      ORDER BY period_key DESC
+    ";
+
+    $periods = [];
+
+    foreach ($this->fetchAllRows($sql, $params) as $row) {
+      $period = $this->nullIfBlank($row['period_key']);
+
+      if ($period !== null) {
+        $periods[] = $period;
+      }
+    }
+
+    return $periods;
+  }
+
+  // =========================================================================
+  // PILGRIM PAYMENT AGGREGATE (tasks.md §3.1)
+  // =========================================================================
+
+  /**
+   * Build the contract §7.1 `pilgrimSummary` from one scoped aggregate query.
+   *
+   * Transactions are pre-aggregated per obligation, so joining a payment item or
+   * a second transaction can never multiply `amount_idr` and inflate `totalPaid`.
+   * The D2 manual override is applied per obligation before the jamaah status is
+   * derived. Only `batch` narrows this block.
+   *
+   * @param array<string,mixed> $scope resolved scope
+   * @return array<string,mixed>
+   */
+  private function buildPilgrimSummary(array $scope)
+  {
+    $params = [];
+    $clauses = [];
+
+    // 1. the zone scope applies to both roles; batch narrows only this summary
+    $zone = $this->trimOrNull($scope['zone'] ?? null);
+
+    if ($zone !== null && $zone !== self::FILTER_ALL) {
+      $clauses[] = 'u.zona = :zoneFilter';
+      $params['zoneFilter'] = $zone;
+    }
+
+    $batch = $this->trimOrNull($scope['batch'] ?? null);
+
+    if ($batch !== null && $batch !== self::FILTER_ALL) {
+      // 2. decision D2: the active kloter wins, then the newest departure row
+      $clauses[] = "(
+        SELECT k.kloter
+        FROM keberangkatan k
+        WHERE k.user_id = u.id
+        ORDER BY (k.status_jamaah = 'aktif') DESC, k.id DESC
+        LIMIT 1
+      ) = :batchValue";
+      $params['batchValue'] = $batch;
+    }
+
+    // 3. the verified sum is grouped per obligation before it meets the obligation row
+    $sql = "
+      SELECT
+        u.id AS user_id,
+        o.id AS obligation_id,
+        o.amount_idr AS obligation_amount,
+        o.status AS stored_status,
+        o.status_note,
+        COALESCE(tx.paid_amount, 0) AS paid_amount
+      FROM users u
+      JOIN user_payment_obligations o ON o.user_id = u.id
+      LEFT JOIN (
+        SELECT obligation_id, SUM(amount_idr) AS paid_amount
+        FROM payment_transactions
+        WHERE status = 'verified'
+        GROUP BY obligation_id
+      ) tx ON tx.obligation_id = o.id
+      WHERE " . ($clauses === [] ? '1 = 1' : implode(' AND ', $clauses)) . "
+      ORDER BY u.id ASC, o.id ASC
+    ";
+
+    $jamaah = [];
+
+    // 4. one pass builds the per-jamaah totals and the per-obligation statuses
+    foreach ($this->fetchAllRows($sql, $params) as $row) {
+      $userId = (int) $row['user_id'];
+      $amount = $this->toIdrInt($row['obligation_amount'], 'pilgrim obligation amount');
+      $paidAmount = $this->toIdrInt($row['paid_amount'], 'pilgrim obligation paid amount');
+
+      if (!isset($jamaah[$userId])) {
+        $jamaah[$userId] = [
+          'totalObligation' => 0,
+          'totalPaid' => 0,
+          'obligations' => [],
+        ];
+      }
+
+      $jamaah[$userId]['totalObligation'] += $amount;
+      $jamaah[$userId]['totalPaid'] += $paidAmount;
+      $jamaah[$userId]['obligations'][] = [
+        'status' => $this->normalizeObligationStatus(
+          $amount,
+          $paidAmount,
+          $row['stored_status'],
+          $row['status_note']
+        ),
+        'paidAmount' => $paidAmount,
+      ];
+    }
+
+    // 5. aggregate per jamaah, then collapse to the summary counters
+    $totalObligation = 0;
+    $totalPaid = 0;
+    $paidJamaah = 0;
+    $partialJamaah = 0;
+    $unpaidJamaah = 0;
+
+    foreach ($jamaah as $entry) {
+      $totalObligation += $entry['totalObligation'];
+      $totalPaid += $entry['totalPaid'];
+
+      $status = $this->normalizeJamaahAggregateStatus($entry['obligations']);
+
+      if ($status === self::DERIVED_PAID) {
+        $paidJamaah++;
+      } elseif ($status === self::DERIVED_PARTIAL) {
+        $partialJamaah++;
+      } else {
+        $unpaidJamaah++;
+      }
+    }
+
+    $totalObligation = $this->toIdrInt($totalObligation, 'pilgrim total obligation');
+    $totalPaid = $this->toIdrInt($totalPaid, 'pilgrim total paid');
+
+    // 6. the contract caps the percentage at 100 even when a jamaah overpaid
+    return [
+      'totalObligation' => $totalObligation,
+      'totalPaid' => $totalPaid,
+      'totalOutstanding' => max($totalObligation - $totalPaid, 0),
+      'paidPercentage' => min(100.0, $this->toPercentage($totalPaid, $totalObligation)),
+      'totalJamaah' => count($jamaah),
+      'paidJamaah' => $paidJamaah,
+      'partialJamaah' => $partialJamaah,
+      'unpaidJamaah' => $unpaidJamaah,
+    ];
+  }
+
+  // =========================================================================
+  // MONTHLY ACTIVITY WINDOW (tasks.md §3.5)
+  // =========================================================================
+
+  /**
+   * Build the contract §7.1 `monthlyActivity`: exactly six ascending WIB months
+   * (the current one plus the previous five), zero-filled, organization-only.
+   *
+   * @param array<string,mixed> $scope resolved scope
+   * @return array<int,array{month:string,income:int,expense:int}>
+   */
+  private function buildMonthlyActivity(array $scope)
+  {
+    // 1. anchor the window to the current WIB month, never to the PHP default zone
+    $wib = new DateTimeZone(self::WIB_TIMEZONE);
+    $currentMonth = (new DateTimeImmutable('now', $wib))
+      ->modify('first day of this month')
+      ->setTime(0, 0, 0);
+    $windowStart = $currentMonth->modify('-5 months');
+    $windowEnd = $currentMonth->modify('+1 month');
+
+    $params = [
+      'windowStart' => $windowStart->format('Y-m-d H:i:s'),
+      'windowEnd' => $windowEnd->format('Y-m-d H:i:s'),
+    ];
+    $clauses = [
+      "t.status = 'posted'",
+      't.occurred_at >= :windowStart',
+      't.occurred_at < :windowEnd',
+    ];
+
+    // 2. the same zone scope as every other organization read
+    $zone = $this->trimOrNull($scope['zone'] ?? null);
+
+    if ($zone !== null && $zone !== self::FILTER_ALL) {
+      $clauses[] = 't.zone = :zoneFilter';
+      $params['zoneFilter'] = $zone;
+    }
+
+    $sql = "
+      SELECT
+        DATE_FORMAT(t.occurred_at, '%Y-%m') AS month_key,
+        COALESCE(SUM(CASE WHEN t.type = 'income' THEN t.amount_idr ELSE 0 END), 0) AS income_amount,
+        COALESCE(SUM(CASE WHEN t.type = 'expense' THEN t.amount_idr ELSE 0 END), 0) AS expense_amount
+      FROM organization_transactions t
+      WHERE " . implode(' AND ', $clauses) . "
+      GROUP BY month_key
+    ";
+
+    $byMonth = [];
+
+    foreach ($this->fetchAllRows($sql, $params) as $row) {
+      $byMonth[(string) $row['month_key']] = $row;
+    }
+
+    // 3. zero-fill the six buckets so the chart always has six points
+    $activity = [];
+
+    for ($offset = 5; $offset >= 0; $offset--) {
+      $month = $currentMonth->modify('-' . $offset . ' months')->format('Y-m');
+      $row = $byMonth[$month] ?? null;
+
+      $activity[] = [
+        'month' => $month,
+        'income' => $this->toIdrInt($row['income_amount'] ?? 0, 'monthly income'),
+        'expense' => $this->toIdrInt($row['expense_amount'] ?? 0, 'monthly expense'),
+      ];
+    }
+
+    return $activity;
+  }
+
+  // =========================================================================
+  // LEDGER ROW MERGE (tasks.md §3.4)
+  // =========================================================================
+
+  /**
+   * Build `recentTransactions`: both sources mapped to the contract §6.6
+   * `LedgerRow`, merged, sorted `occurredAt DESC, id DESC`, and sliced.
+   *
+   * @param array<string,mixed> $scope resolved scope
+   * @param int                 $limit validated `recentLimit`
+   * @return array<int,array<string,mixed>>
+   */
+  private function buildRecentTransactions(array $scope, $limit)
+  {
+    // 1. the global top N can only come from the top N of each source
+    $ledger = [];
+
+    foreach ($this->fetchOrganizationPage($scope, [], $limit, 0) as $row) {
+      $ledger[] = $this->mapOrganizationRowToLedgerRow($row);
+    }
+
+    foreach ($this->fetchRecentJamaahPayments($scope, $limit) as $row) {
+      $ledger[] = $row;
+    }
+
+    // 2. newest first; the ledger reference breaks ties so the slice is stable
+    usort($ledger, function ($left, $right) {
+      $comparison = strcmp((string) $right['occurredAt'], (string) $left['occurredAt']);
+
+      if ($comparison !== 0) {
+        return $comparison;
+      }
+
+      return strcmp((string) $right['id'], (string) $left['id']);
+    });
+
+    return array_slice($ledger, 0, $limit);
+  }
+
+  /**
+   * Map a normalized organization row to the contract §6.6 `LedgerRow`.
+   *
+   * @param array<string,mixed> $row contract §6.5 row
+   * @return array<string,mixed>
+   */
+  private function mapOrganizationRowToLedgerRow(array $row)
+  {
+    $description = (string) $row['description'];
+
+    return [
+      'id' => (string) $row['referenceNo'],
+      'sourceId' => (int) $row['id'],
+      'type' => $row['type'] === 'expense' ? 'organization_expense' : 'organization_income',
+      'occurredAt' => $row['occurredAt'],
+      'date' => $row['date'],
+      'party' => $row['party'] === null ? $description : (string) $row['party'],
+      'zone' => (string) $row['zone'],
+      'description' => $description,
+      'direction' => (string) $row['direction'],
+      'amount' => (int) $row['amount'],
+      'status' => (string) $row['status'],
+      'jamaah' => $row['relatedJamaah'],
+      'paymentItemName' => null,
+      'notes' => $row['notes'],
+      'recordedBy' => $row['recordedBy'],
+    ];
+  }
+
+  /**
+   * Fetch the newest pilgrim payments in scope as `LedgerRow` rows. Any status is
+   * included; only the money totals exclude non-verified rows.
+   *
+   * @param array<string,mixed> $scope resolved scope
+   * @param int                 $limit row cap
+   * @return array<int,array<string,mixed>>
+   */
+  private function fetchRecentJamaahPayments(array $scope, $limit)
+  {
+    $params = ['rowLimit' => (int) $limit];
+    $clauses = [];
+
+    // 1. a pilgrim ledger row carries the current jamaah zone, never a body value
+    $zone = $this->trimOrNull($scope['zone'] ?? null);
+
+    if ($zone !== null && $zone !== self::FILTER_ALL) {
+      $clauses[] = 'u.zona = :zoneFilter';
+      $params['zoneFilter'] = $zone;
+    }
+
+    $sql = "
+      SELECT
+        t.id,
+        t.reference_no,
+        t.amount_idr,
+        t.paid_at,
+        t.status,
+        t.notes,
+        u.id AS user_id,
+        u.nama_lengkap AS user_full_name,
+        u.zona,
+        pi.name AS payment_item_name,
+        recorder.nama_lengkap AS recorded_by_name
+      FROM payment_transactions t
+      JOIN users u ON u.id = t.user_id
+      JOIN user_payment_obligations o ON o.id = t.obligation_id
+      JOIN payment_items pi ON pi.id = o.payment_item_id
+      LEFT JOIN users recorder ON recorder.id = t.recorded_by
+      WHERE " . ($clauses === [] ? '1 = 1' : implode(' AND ', $clauses)) . "
+      ORDER BY t.paid_at DESC, t.id DESC
+      LIMIT :rowLimit
+    ";
+
+    $ledger = [];
+
+    foreach ($this->fetchAllRows($sql, $params) as $row) {
+      $occurredAt = $this->formatWibTimestamp($row['paid_at']);
+
+      $ledger[] = [
+        'id' => (string) $row['reference_no'],
+        'sourceId' => (int) $row['id'],
+        'type' => 'jamaah_payment',
+        'occurredAt' => $occurredAt,
+        'date' => $occurredAt === null ? null : substr($occurredAt, 0, 10),
+        'party' => (string) $row['user_full_name'],
+        'zone' => $this->nullIfBlank($row['zona']),
+        'description' => (string) $row['payment_item_name'],
+        'direction' => 'in',
+        'amount' => $this->toIdrInt($row['amount_idr'], 'jamaah ledger amount'),
+        'status' => $this->normalizeTransactionStatus(self::STATUS_SOURCE_JAMAAH, $row['status']),
+        'jamaah' => [
+          'userId' => (int) $row['user_id'],
+          'fullName' => (string) $row['user_full_name'],
+        ],
+        'paymentItemName' => $this->nullIfBlank($row['payment_item_name']),
+        'notes' => $this->nullIfBlank($row['notes']),
+        'recordedBy' => $this->nullIfBlank($row['recorded_by_name']),
+      ];
+    }
+
+    return $ledger;
+  }
+
+  /**
+   * Zone options for the shared filter select: the fixed A–F alphabet for an
+   * admin, the locked session zone for a leader (contract §7.4).
+   *
+   * @param array<string,mixed> $scope resolved scope
+   * @return array<int,string>
+   */
+  private function buildZoneFilterOptions(array $scope)
+  {
+    $zone = $this->trimOrNull($scope['zone'] ?? null);
+
+    // 1. a locked scope can only offer its own zone
+    if (($scope['zoneLocked'] ?? false) === true && $zone !== null) {
+      return [$zone];
+    }
+
+    return self::ZONES;
   }
 
   /**
