@@ -230,13 +230,15 @@ Exact Indonesian messages come from contract §8 verbatim; do not paraphrase.
 - **Output:** org list rows + both summaries with counts that equal `pagination.total`.
 
 ### 3.4 Ledger mapping, merge, and pagination helpers
-- [ ] Map an organization row to the contract §6.6 `LedgerRow` and map a verified/pending/rejected jamaah payment to the same shape (`jamaah_payment`).
-- [ ] Merge both sources in PHP, sort `occurredAt DESC, id DESC`, and paginate; keep `sourceId` distinct from the string `id`.
-- [ ] Compute `summary` (`totalTransactions` any status, `totalIncome`/`totalExpense`/`totalJamaahPayment` effective only) and `filteredSummary`.
-- [ ] Ensure `search`, `type`, `status`, and inclusive WIB date range filter the merged list, while `batch` is never accepted here.
+- [x] Map an organization row to the contract §6.6 `LedgerRow` and map a verified/pending/rejected jamaah payment to the same shape (`jamaah_payment`).
+- [x] Merge both sources in PHP, sort `occurredAt DESC, id DESC`, and paginate; keep `sourceId` distinct from the string `id`.
+- [x] Compute `summary` (`totalTransactions` any status, `totalIncome`/`totalExpense`/`totalJamaahPayment` effective only) and `filteredSummary`.
+- [x] Ensure `search`, `type`, `status`, and inclusive WIB date range filter the merged list, while `batch` is never accepted here.
 - **Output:** one merge helper used by 4.1 `recentTransactions` and 5.3 history.
 
 > **Batch 1 (2026-12-07):** both `LedgerRow` mappers (`jamaah_payment` and `organization_income`/`organization_expense`) plus the merge, `occurredAt DESC, id DESC` sort, and slice landed for §7.1 `recentTransactions`. The merged-list pagination, the history summaries, and the search/status/date-range filters stay open for 5.3.
+>
+> **Batch 3 (2026-12-08):** 3.4 closed. `buildJamaahLedgerWhere()` / `buildOrganizationLedgerWhere()` push zone scope, `type`, `status` (display → raw enum via `JAMAAH_RAW_STATUS_BY_DISPLAY` / `ORGANIZATION_RAW_STATUS_BY_DISPLAY`, `corrected` matches nothing), escaped literal `search`, and the half-open WIB bounds of `resolveDateRangeBounds()` into SQL. `fetchJamaahLedgerTotals()` / `fetchOrganizationLedgerTotals()` feed `buildLedgerSummaryBlock()` (`totalTransactions` any status; the three money fields effective only, one domain each). `fetchLedgerSlice()` caps each source at `offset + perPage`, merges, sorts through the shared `sortLedgerRows()`, and slices; `totalPages` is `0` on an empty result. `batch` is stripped before scope resolution.
 
 ### 3.5 Filter options and month matrix builders
 - [x] `filterOptions.zones`: A–F for Admin, session zone only for Leader.
@@ -294,18 +296,22 @@ Exact Indonesian messages come from contract §8 verbatim; do not paraphrase.
 > **Batch 1 (2026-12-07):** implemented as `getOrganizationFinance()`. `batch` is stripped before scope resolution (no kloter filter on this action); `summary` ignores filters while `filteredSummary`/`items`/`pagination` follow them; `page` past the last row returns `items: []`. CLI-verified for Admin (filters, literal `%`/`_`/quote search) and Leader zone F.
 
 ### 5.2 `get_zone_finance_summary`
-- [ ] Public `getZoneFinanceSummary($data)`; validate `zone` and `period`.
-- [ ] Admin `zone: "all"` → all six zones A–F, zero-filled when a zone has no rows; Admin specific zone → exactly one row.
-- [ ] Leader always receives one row for the session zone, even when the body sends `zone: "all"`.
-- [ ] Build `summary` as the sum of the returned rows with `zoneCount` = row count; effective money rows, any-status `transactionCount`.
+- [x] Public `getZoneFinanceSummary($data)`; validate `zone` and `period`.
+- [x] Admin `zone: "all"` → all six zones A–F, zero-filled when a zone has no rows; Admin specific zone → exactly one row.
+- [x] Leader always receives one row for the session zone, even when the body sends `zone: "all"`.
+- [x] Build `summary` as the sum of the returned rows with `zoneCount` = row count; effective money rows, any-status `transactionCount`.
 - **Output:** contract §7.5 payload usable directly as the design 04 chart series.
 
+> **Batch 3 (2026-12-08):** implemented as `getZoneFinanceSummary()`. `resolveZoneSummaryZones()` returns A–F (admin `all`), one zone (admin filter), or the locked session zone (leader). `fetchZoneOrganizationTotals()` groups `posted` income/expense plus any-status `transactionCount` per zone with the WIB `period`; `fetchZonePilgrimTotals()` groups the shared jamaah aggregate per zone, so `batch` narrows pilgrim money only. Every zone row carries `pilgrim` (batch-narrowed) and `organization` (zone/period only) as separate objects, with the §7.5 flat organization fields mirrored for the chart; `totals` keeps both domains apart. Admin `batch` is validated by the scope resolver but never narrows `organization`. CLI-verified for Admin (all/zones/period/batch) and Leader zone F.
+
 ### 5.3 `get_finance_transaction_history`
-- [ ] Public `getFinanceTransactionHistory($data)`; validate `search`, `type`, `zone`, `status`, `startDate`, `endDate`, `page`, `perPage`.
-- [ ] Merge jamaah payments and organization rows via 3.4; apply scope in SQL before merge/pagination.
-- [ ] Return `summary`, `filteredSummary`, `items`, `filterOptions`, `pagination`; `totalTransactions` counts any status, money totals effective only.
-- [ ] Keep `totalJamaahPayment` separate from organization income/expense; never expose `batch` here.
+- [x] Public `getFinanceTransactionHistory($data)`; validate `search`, `type`, `zone`, `status`, `startDate`, `endDate`, `page`, `perPage`.
+- [x] Merge jamaah payments and organization rows via 3.4; apply scope in SQL before merge/pagination.
+- [x] Return `summary`, `filteredSummary`, `items`, `filterOptions`, `pagination`; `totalTransactions` counts any status, money totals effective only.
+- [x] Keep `totalJamaahPayment` separate from organization income/expense; never expose `batch` here.
 - **Output:** contract §7.6 payload; no separate detail action is required.
+
+> **Batch 3 (2026-12-08):** implemented as `getFinanceTransactionHistory()`. `batch` is stripped before scope resolution; `zone` is validated for Admin and locked for Leader. `summary` uses the role scope with empty filters, `filteredSummary` every filter, and `pagination.total` equals `filteredSummary.totalTransactions`. `filterOptions` returns `zones` (A–F / session zone), `types`, and `statuses` without the `all` sentinel; the `status` filter also accepts the raw `verified` / `rejected` aliases and normalizes them to `posted` / `cancelled`. CLI-verified for Admin (types, statuses, zones, date range, search literals, pagination, merged tie-break) and Leader zone F.
 
 ---
 
