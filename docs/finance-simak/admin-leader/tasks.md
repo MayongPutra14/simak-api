@@ -201,22 +201,26 @@ Exact Indonesian messages come from contract §8 verbatim; do not paraphrase.
 ## Phase 3 — Shared read model (queries + normalizers)
 
 ### 3.1 Jamaah payment aggregate query
-- [ ] Write the scoped aggregate: `users` → obligations → `payment_items` → verified transaction sums, grouped per jamaah.
-- [ ] Apply the scope predicate in SQL: Admin `(:zone = 'all' OR u.zona = :zone)` and batch via the D2 subquery; Leader `u.zona = :session_zone`.
-- [ ] Resolve `batch` with the D2 precedence expression and expose it as a derived column.
-- [ ] Derive per-jamaah `totalObligation`, `totalPaid`, `totalOutstanding`, `paidPercentage`, aggregate `status` (D2 override honored), and `lastPaymentAt` (latest verified).
-- [ ] Exclude jamaah with zero obligations.
+- [x] Write the scoped aggregate: `users` → obligations → `payment_items` → verified transaction sums, grouped per jamaah.
+- [x] Apply the scope predicate in SQL: Admin `(:zone = 'all' OR u.zona = :zone)` and batch via the D2 subquery; Leader `u.zona = :session_zone`.
+- [x] Resolve `batch` with the D2 precedence expression and expose it as a derived column.
+- [x] Derive per-jamaah `totalObligation`, `totalPaid`, `totalOutstanding`, `paidPercentage`, aggregate `status` (D2 override honored), and `lastPaymentAt` (latest verified).
+- [x] Exclude jamaah with zero obligations.
 - **Output:** one query shape reusable by 4.1 and 4.2; no N+1 per jamaah.
 
 > **Batch 1 (2026-12-07):** the scoped per-obligation aggregate landed as `buildPilgrimSummary()` for §7.1 — verified-only sums pre-grouped per obligation, D2 override, zero-obligation jamaah excluded, zone + D2 batch predicate in SQL. The derived `batch` column, `lastPaymentAt`, and the per-jamaah row projection stay open for 4.2.
+>
+> **Batch 2 (2026-12-08):** `buildJamaahAggregateRowsSql()` completes 3.1 — one scoped SQL aggregate (`users` → `user_payment_obligations` → `payment_items` → verified pre-aggregate) exposing the D2 `batch` column, `totalObligation` / `totalPaid` / `totalItems` / `paidItems` / `partialItems`, the `paid`/`partial`/`unpaid` aggregate status (same D2 override expression as `normalizeObligationStatus()`), and `lastPaymentAt = MAX(verified paid_at)`. Zone and D2 batch run in SQL before `LIMIT`; zero-obligation jamaah never enter the derived table. Verified byte-identical to `buildPilgrimSummary()` on both `simak_db` and a scratch copy.
 
 ### 3.2 Obligation and transaction fetcher for the detail action
-- [ ] Fetch one jamaah's obligations with the verified aggregate, joined to `payment_items`, **without** an `is_active` filter (BR-09).
-- [ ] Normalize to the contract §6.7 `Obligation` shape (identical to the Jamaah contract).
-- [ ] Fetch the jamaah's `payment_transactions` joined for `paymentItemName`/`category` and LEFT JOIN `users` for `recordedBy`; order `paid_at DESC, id DESC`.
-- [ ] Normalize to the contract §6.8 `AdminTransaction` shape with the D6 status map and frozen FX fields.
-- [ ] Enforce the leader cross-zone check **before** returning data → `401` "Anda tidak memiliki akses ke data di luar zona Anda."
+- [x] Fetch one jamaah's obligations with the verified aggregate, joined to `payment_items`, **without** an `is_active` filter (BR-09).
+- [x] Normalize to the contract §6.7 `Obligation` shape (identical to the Jamaah contract).
+- [x] Fetch the jamaah's `payment_transactions` joined for `paymentItemName`/`category` and LEFT JOIN `users` for `recordedBy`; order `paid_at DESC, id DESC`.
+- [x] Normalize to the contract §6.8 `AdminTransaction` shape with the D6 status map and frozen FX fields.
+- [x] Enforce the leader cross-zone check **before** returning data → `401` "Anda tidak memiliki akses ke data di luar zona Anda."
 - **Output:** detail payload builder with `transactionsTotal` counting all rows and `transactions` sliced to `transactionLimit`.
+
+> **Batch 2 (2026-12-08):** `fetchJamaahIdentity()`, `fetchJamaahObligations()`, `buildJamaahDetailSummary()`, `fetchJamaahTransactions()`, `normalizeAdminTransactionRow()`, and `countJamaahTransactions()` land the §6.7 / §6.8 builders. `requireLeaderZoneMatch()` runs before any obligation or transaction read; `transactionsTotal` is a separate `COUNT(*)`; D2 override, frozen FX, and D6 status normalization are reused, not re-implemented.
 
 ### 3.3 Organization transaction fetcher and normalizer
 - [x] Query `organization_transactions` joined to `users` (actor) and LEFT JOIN `users` (related jamaah).
@@ -235,13 +239,15 @@ Exact Indonesian messages come from contract §8 verbatim; do not paraphrase.
 > **Batch 1 (2026-12-07):** both `LedgerRow` mappers (`jamaah_payment` and `organization_income`/`organization_expense`) plus the merge, `occurredAt DESC, id DESC` sort, and slice landed for §7.1 `recentTransactions`. The merged-list pagination, the history summaries, and the search/status/date-range filters stay open for 5.3.
 
 ### 3.5 Filter options and month matrix builders
-- [ ] `filterOptions.zones`: A–F for Admin, session zone only for Leader.
-- [ ] `filterOptions.batches`: derived from scoped jamaah rows (Admin) / visible session scope (Leader); never hardcoded.
-- [ ] `filterOptions.periods`: derived from scoped organization rows, descending.
-- [ ] `monthlyActivity`: exactly 6 ascending WIB months ending at the current month, zero-filled from organization rows only.
+- [x] `filterOptions.zones`: A–F for Admin, session zone only for Leader.
+- [x] `filterOptions.batches`: derived from scoped jamaah rows (Admin) / visible session scope (Leader); never hardcoded.
+- [x] `filterOptions.periods`: derived from scoped organization rows, descending.
+- [x] `monthlyActivity`: exactly 6 ascending WIB months ending at the current month, zero-filled from organization rows only.
 - **Output:** DB-derived option lists, no literals beyond the fixed zone alphabet.
 
 > **Batch 1 (2026-12-07):** `filterOptions.zones`, `filterOptions.periods`, and the zero-filled 6-month `monthlyActivity` landed. `filterOptions.batches` stays open for 4.2.
+>
+> **Batch 2 (2026-12-08):** `fetchJamaahBatchOptions()` closes 3.5 — `DISTINCT` D2 kloter values from the scoped jamaah aggregate, blanks dropped, natural order (`9` before `10`). A leader sees only the session-zone batches. Proven dynamic: `[]` on `simak_db` (all kloter blank), `["14","15"]` admin and `["15"]` leader in a scratch copy, and zone-filtered `["14"]` for zone B.
 
 ---
 
@@ -257,19 +263,23 @@ Exact Indonesian messages come from contract §8 verbatim; do not paraphrase.
 > **Batch 1 (2026-12-07):** implemented as `getFinanceOverview()`. Scope resolves before any payload field; `recentLimit` defaults to 5 and rejects non-integers/out-of-range; `batch` narrows only `pilgrimSummary`; leader body `zone`/`batch` are ignored. CLI-verified for Admin (all/zones A–F, batch, recentLimit 1/20) and Leader zone F.
 
 ### 4.2 `get_jamaah_payment_summary`
-- [ ] Public `getJamaahPaymentSummary($data)`; validate `search`, `zone`, `batch`, `status`, `page`, `perPage`.
-- [ ] Return scoped `summary` (unfiltered) and `filteredSummary` (no `paidPercentage`) built from the 3.1 aggregate.
-- [ ] Filter by literal search over `fullName` + `nomorPorsi`, exact `zone`/`batch`/`status`; order `unpaid → partial → paid`, `fullName ASC`, `userId ASC`; paginate in SQL.
-- [ ] Return `filterOptions` and `pagination` (`totalPages = 0` when empty; page past the end → `items: []`).
-- [ ] Leader: `filterOptions.zones` = session zone only, `filterOptions.batches` = visible scope only.
+- [x] Public `getJamaahPaymentSummary($data)`; validate `search`, `zone`, `batch`, `status`, `page`, `perPage`.
+- [x] Return scoped `summary` (unfiltered) and `filteredSummary` (no `paidPercentage`) built from the 3.1 aggregate.
+- [x] Filter by literal search over `fullName` + `nomorPorsi`, exact `zone`/`batch`/`status`; order `unpaid → partial → paid`, `fullName ASC`, `userId ASC`; paginate in SQL.
+- [x] Return `filterOptions` and `pagination` (`totalPages = 0` when empty; page past the end → `items: []`).
+- [x] Leader: `filterOptions.zones` = session zone only, `filterOptions.batches` = visible scope only.
 - **Output:** contract §7.2 payload; `pagination.total` equals the jamaah count.
 
+> **Batch 2 (2026-12-08):** implemented as `getJamaahPaymentSummary()`. `summary` ignores admin `zone`/`batch` (role scope) while `filteredSummary`/`items`/`pagination` follow every filter; ordering and status rank live in SQL; leader body `zone`/`batch` are ignored. CLI-verified for Admin (filters, search literals, pagination boundaries, validation errors) and Leader zone F.
+
 ### 4.3 `get_jamaah_payment_detail`
-- [ ] Public `getJamaahPaymentDetail($data)`; validate required `userId` and optional `transactionLimit` (default 20, 1–50).
-- [ ] Enforce leader same-zone check before any row is returned.
-- [ ] Return `capabilities`, `scope`, `jamaah`, `summary` (item counts + `nextDueDate`), `obligations`, `transactions`, `transactionsTotal`.
-- [ ] Ensure `summary.totalItems = paidItems + partialItems + unpaidItems` and `transactionsTotal` counts all rows.
+- [x] Public `getJamaahPaymentDetail($data)`; validate required `userId` and optional `transactionLimit` (default 20, 1–50).
+- [x] Enforce leader same-zone check before any row is returned.
+- [x] Return `capabilities`, `scope`, `jamaah`, `summary` (item counts + `nextDueDate`), `obligations`, `transactions`, `transactionsTotal`.
+- [x] Ensure `summary.totalItems = paidItems + partialItems + unpaidItems` and `transactionsTotal` counts all rows.
 - **Output:** contract §7.3 payload; obligations for inactive items included.
+
+> **Batch 2 (2026-12-08):** implemented as `getJamaahPaymentDetail()`. A non-existent or non-jamaah `userId` answers `400` with `errors.userId = "Jamaah tidak ditemukan."`; cross-zone leaders get `401` before any read. Inactive item 10 is returned, the D2 override marks obligation 11 `paid`, FX fields come from the stored snapshot, and `transactionsTotal` (8) is independent of `transactionLimit` (1/20/50 verified).
 
 ---
 

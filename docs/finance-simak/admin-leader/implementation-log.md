@@ -2,7 +2,7 @@
 
 **Purpose:** chronological, technical record of the PHP backend work for the six shared read-only Admin & Leader finance actions. This file is the raw material for the later Frontend API reference, so every entry must keep exact field names, defaults, error messages, ordering rules, and verification evidence.
 
-**Status:** Phase 1 complete (additive table + deterministic seed applied locally) and Phase 2 complete (shared controller foundation: envelope, session/scope guard, validators, serializers, status authority). No endpoint is routed yet; Phases 3–8 are pending.
+**Status:** Phase 1 complete (additive table + deterministic seed applied locally), Phase 2 complete (shared controller foundation: envelope, session/scope guard, validators, serializers, status authority), and Phase 3.1 / 3.2 / 3.3 / 3.5 complete for the shared read model. Four actions are implemented (`get_finance_overview`, `get_organization_finance`, `get_jamaah_payment_summary`, `get_jamaah_payment_detail`); nothing is routed yet, so Phases 5–8 are pending.
 
 **Contract:** `docs/finance-simak/admin-leader/api-contract.md` (§1–§12)
 **Task plan:** `docs/finance-simak/admin-leader/tasks.md` (Phases 0–8)
@@ -52,8 +52,8 @@
 | 0 — Decisions and mapping | 0.1–0.4 | Drafted in `tasks.md`; D1–D14 pending confirmation during Phase 1 |
 | 1 — Schema gate, migration, fixtures | 1.1–1.7 | 1.1–1.7 done (table applied locally; deterministic seed applied and isolation proven) |
 | 2 — Controller foundation | 2.1–2.5 | Complete: envelope, session guard, role/zone/batch scope, capabilities, strict validators, serializers, status authority |
-| 3 — Shared read model | 3.1–3.5 | Partly done: 3.3 complete; 3.1 aggregate + 3.4 ledger merge + 3.5 zones/periods/month matrix landed for this batch; 3.2 and the remaining 3.4/3.5 items open |
-| 4 — Endpoints A (overview, jamaah) | 4.1–4.3 | 4.1 done; 4.2–4.3 not started |
+| 3 — Shared read model | 3.1–3.5 | 3.1, 3.2, 3.3, 3.5 complete; 3.4 LedgerRow mappers + merge landed, its history filters/summaries/pagination stay with 5.3 |
+| 4 — Endpoints A (overview, jamaah) | 4.1–4.3 | Complete: 4.1, 4.2, 4.3 implemented and CLI-verified for both roles |
 | 5 — Endpoints B (organization, zone, history) | 5.1–5.3 | 5.1 done; 5.2–5.3 not started |
 | 6 — Entrypoint wiring | 6.1–6.3 | Not started |
 | 7 — Verification | 7.1–7.7 | Not started |
@@ -615,3 +615,97 @@ Temporary CLI harness (one PHP process per case because `respond()` exits), remo
 2. Phase 4.2 — jamaah list query reusing the 3.1 aggregate, with `filterOptions.batches` derived from scoped rows.
 3. Phase 5.2/5.3 — zone summary (zero-filled A–F) and the merged history list with `search`/`type`/`status`/date-range filters and its own summaries.
 4. Phase 6 — additive `case` blocks + `require_once` on both entrypoints; until then the two new actions have no HTTP route.
+
+---
+
+## Phase 3.1/3.2/3.5 + 4.2/4.3 — Jamaah read model and the two jamaah read actions
+
+**Date:** 2026-12-08
+**Runtime:** PHP 8.2.12 CLI (`C:/xampp/php/php.exe`), MariaDB 10.4.32 `simak_db` plus a throwaway `simak_b2_verify` copy (dropped afterwards); no Apache request, no entrypoint wiring
+**Scope:** `controllers/AdminLeaderFinanceController.php` plus the two tracking docs. No DDL, no seed, no entrypoint, no non-finance controller, and no write to any protected table.
+
+### Files touched
+
+| File | Change |
+| ---- | ------ |
+| `controllers/AdminLeaderFinanceController.php` | Added `getJamaahPaymentSummary()`, `getJamaahPaymentDetail()`, the jamaah aggregate read model (`buildRoleScope()`, `jamaahObligationStatusSql()`, `buildJamaahAggregateRowsSql()`, `fetchJamaahAggregateSummary()`, `fetchJamaahAggregatePage()`, `normalizeJamaahPaymentRow()`, `buildJamaahSummaryBlock()`, `fetchJamaahBatchOptions()`) and the detail read model (`fetchJamaahIdentity()`, `fetchJamaahObligations()`, `buildJamaahDetailSummary()`, `fetchJamaahTransactions()`, `normalizeAdminTransactionRow()`, `countJamaahTransactions()`). Added `MSG_JAMAAH_NOT_FOUND`. |
+| `docs/finance-simak/admin-leader/tasks.md` | 3.1, 3.2, 3.5, 4.2, 4.3 checked off with batch notes. |
+| `docs/finance-simak/admin-leader/implementation-log.md` | This entry; header status and progress board rows 3–4 updated. |
+
+### What changed — 3.1 / 3.5 jamaah aggregate
+
+- **One scoped aggregate.** `buildJamaahAggregateRowsSql()` is the only jamaah list query: `users` → `user_payment_obligations` → `payment_items` (no `is_active` filter, BR-09) → a subquery that pre-aggregates `verified` `payment_transactions` per obligation. The inner level groups per jamaah (`total_obligation`, `total_paid`, `total_items`, `paid_items`, `partial_items`, `touched_items`, `last_payment_at`); the middle level derives `unpaid_items`, `aggregate_status` and the D2 `batch_key`.
+- **D2 batch.** `(SELECT k.kloter FROM keberangkatan k WHERE k.user_id = u.id ORDER BY (k.status_jamaah = 'aktif') DESC, k.id DESC LIMIT 1) AS batch_key`, filtered on the derived column, never on a body value.
+- **Status parity.** `jamaahObligationStatusSql()` reproduces `normalizeObligationStatus()`: stored `paid` + non-blank `status_note` wins, then `paid <= 0 → unpaid`, `paid < amount → partial`, otherwise `paid`. Aggregate status: all items paid → `paid`; any partial or any paid amount → `partial`; else `unpaid`.
+- **Scope before LIMIT.** `u.role = 'user'` and `u.zona = :zoneFilter` (when the resolved zone is not `all`) run in SQL; `buildRoleScope()` resets an admin's `zone`/`batch` to `all` for the unfiltered header cards while a locked leader keeps the session zone. Search (`full_name`, `nomor_porsi`, escaped `LIKE … ESCAPE '\'`), `status`, and the D2 batch narrow the derived rows.
+- **`filterOptions.batches`.** `DISTINCT batch_key` over the scoped aggregate, blanks dropped, `strnatcmp` order; never hardcoded. `filterOptions.zones` reuses `buildZoneFilterOptions()`.
+
+### What changed — 3.2 / 4.3 detail
+
+- **Identity.** `fetchJamaahIdentity()` reads `id`, `nama_lengkap`, `nomor_porsi`, `zona` and the D2 `batch_key` for `role = 'user'` only; missing ids answer `400` `{"errors":{"userId":"Jamaah tidak ditemukan."}}` (the contract catalogue has no entry for this case, kept inside the standard `400` envelope).
+- **Obligations (§6.7).** Verified per-obligation pre-aggregate, `payment_items` joined without `is_active`, `normalizeObligationStatus()` applied, `lastPaymentAt` only when a verified amount exists, `ORDER BY o.id ASC`.
+- **Transactions (§6.8).** `paid_at DESC, id DESC`, `LIMIT :rowLimit`; `status` normalized with the D6 map; `currency` always `IDR`; `originalCurrency` / `originalAmount` / `exchangeRate` / `exchangeRateDate` copied from the frozen snapshot and `null` for IDR-only rows; `recordedBy` from a LEFT JOIN actor.
+- **Summary and totals.** `totalPaid` is the sum of the obligations' verified `paidAmount`; `nextDueDate` is the earliest deadline among non-paid obligations; `totalItems = paidItems + partialItems + unpaidItems`; `transactionsTotal` is a separate `COUNT(*)` independent of `transactionLimit`.
+- **Cross-zone guard.** `requireLeaderZoneMatch()` runs after identity lookup and before any obligation or transaction read → `401` `Anda tidak memiliki akses ke data di luar zona Anda.`
+
+### Verification
+
+Temporary CLI harness in the OS temp directory (one process per case because `respond()` exits), removed with its two session files and the scratch database. `simak_db` was read-only throughout; multi-jamaah ordering, batch options, and leader `filterOptions.batches` were proven on a throwaway copy.
+
+| Case | Expected | Actual |
+| ---- | -------- | ------ |
+| Admin summary defaults | `58,000,000 / 37,000,000 / 21,000,000`, 63.8%, 1 jamaah partial | match; identity to `get_finance_overview` `pilgrimSummary` |
+| Admin `zone: "A"` | `summary` unchanged, filtered 1 row | match |
+| Admin `zone: "B"` | `summary` unchanged (role scope), filtered 0, `items: []`, `totalPages: 0` | match |
+| Admin `batch: "14"` | `summary` unchanged, filtered 0 (kloter blank → `null`) | match |
+| Admin `status: paid` / `unpaid` | filtered 0; `summary` unchanged | match |
+| Admin `search` `"mayong"` and `"1234567890"` | 1 row, case-insensitive over name and nomor porsi | match |
+| Admin `search` `"%"`, `"_"`, `"\""`, `"' OR 1=1 --"` | literal, 0 rows, no SQL error | match |
+| Admin `perPage: 5, page: 2` | `items: []` with `total: 1`, `totalPages: 1` | match |
+| Invalid `status` / `page` / `perPage` / `zone` / `batch` / `search` | `400` + exact §8 message on that field | match (6/6) |
+| Detail default `userId: 43` | 5 obligations, `paidItems 1`, `partialItems 2`, `unpaidItems 2`, `nextDueDate 2025-04-14`, `transactionsTotal 8` | match |
+| D2 override (obligation 11) | `status: paid`, `remainingAmount: 2500000` | match |
+| Inactive item (id 10) | obligation present, not filtered | match |
+| Transactions order / limit | `paid_at DESC, id DESC`; `transactionLimit 1` → 1 row, 50 → 8 rows, `transactionsTotal 8` unchanged | match |
+| Frozen FX (transaction 18) | `SAR`, `1020.41`, `4900`, `2025-02-10`, `status: posted` | match |
+| Status map | `rejected` → `cancelled`, `pending` → `pending`, `verified` → `posted` | match |
+| `userId` missing / `0` / `1.2` | `400` `userId harus bilangan bulat positif.` | match |
+| `userId` `999999` / `1` (admin account) | `400` `errors.userId = Jamaah tidak ditemukan.` | match |
+| `transactionLimit` `0` / `51` | `400` `transactionLimit harus bilangan bulat antara 1 dan 50.` | match |
+| `userId` 71 (no obligations) | `200`, empty lists, `totalItems 0`, `nextDueDate null` | match |
+| Leader 296 (zone F) summary | scope `F`/`all` locked, `filterOptions.zones ["F"]`, `totalPages 0` on `simak_db` | match |
+| Leader body `zone: "A"`, `batch: "14"` | ignored, `200`, scope stays `F`/`all` | match |
+| Leader detail `userId: 43` (zone A) | `401` `Anda tidak memiliki akses ke data di luar zona Anda.` | match |
+| Leader detail `userId: 117` (zone F) | `200`, empty obligations on `simak_db` | match |
+| Admin session on `leader.php` / leader on `admin.php` / no session | `401` role message / `401` role message / `401` session message | match |
+| Scratch copy: ordering (6 jamaah) | `unpaid` (`117 ABDUL`, `102 RIYAN`, `104 YUHANA`) → `partial` (`43 Gilang`, `101 YANTI`) → `paid` (`103 WIKA`) | match |
+| Scratch copy: pagination `perPage 5` pages 1/2/9 | 5 rows / 1 row (`103`) / `items: []` with `total 6`, `totalPages 2` | match |
+| Scratch copy: D2 precedence | user 43 reports `batch "15"` (active) not `"99"` (newer alumni) | match |
+| Scratch copy: `filterOptions.batches` | admin `["14","15"]`, zone B `["14"]`, leader F `["15"]`; `simak_db` `[]` | match — derived, never hardcoded |
+| Scratch copy: batch filters | `14` → 2 rows, `15` → 2 rows, `summary` unchanged in both | match |
+| Overview vs list parity | identical counters on `simak_db` (58M/37M/21M, 63.8%, 1 partial) and scratch (95M/51M/44M, 53.7%, 1 paid / 2 partial / 3 unpaid) | match |
+| `php -l controllers/AdminLeaderFinanceController.php` | no syntax errors | `No syntax errors detected` |
+| Grep `INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|TRUNCATE` | 0 matches | 0 |
+| Grep `number_format`, `"Rp"`, `rtrim`, `$data['user_id'|'leader_id'|'zona']` | 0 matches | 0 |
+| `CHECKSUM TABLE` on the 10 protected tables | unchanged vs Phase 1 baseline | identical (`app_settings` 2010996451, `attendances` 402448775, `events` 1814920635, `keberangkatan` 2731923509, `landing_sections` 3603662873, `users` 4201796024, `payment_items` 2942867016, `user_payment_obligations` 3542475513, `payment_transactions` 140080092, `exchange_rates` 3891002012) |
+| Scratch database / temp harness / session files | removed | `simak_b2_verify` dropped; 0 leftovers |
+| `git status --porcelain` | controller + 2 tracking docs only | match |
+
+### Deviations and clarifications
+
+- **SQL aggregate status.** D8 asks for SQL-side aggregation. The per-obligation status is therefore mirrored as a SQL `CASE` (`jamaahObligationStatusSql()`), and the list summary is asserted equal to the PHP `buildPilgrimSummary()` output on two databases, including the D2 override case.
+- **Unfiltered `summary`.** §7.2 defines `summary` as unfiltered inside the role scope, so an admin `zone`/`batch` filter narrows only `filteredSummary`, `items`, and `pagination`.
+- **Unknown `userId`.** The contract has no message for a missing jamaah, so the action answers `400` with `errors.userId = "Jamaah tidak ditemukan."` (standard envelope, no new status code).
+- **Batch option order.** The contract fixes no order for `filterOptions.batches`; natural ascending order is used.
+
+### State after this batch
+
+- Four actions are callable and contract-shaped for both roles: `get_finance_overview`, `get_organization_finance`, `get_jamaah_payment_summary`, `get_jamaah_payment_detail`. Phase 6 wiring is still pending, so none has an HTTP route yet.
+- `api/admin.php`, `api/leader.php`, `api/user.php`, `api/auth.php`, `controllers/JamaahFinanceController.php`, `database/`, and every non-finance file are byte-identical; `simak_db` is byte-identical (checksums above) with the 27 seeded `organization_transactions` rows intact.
+
+### Open items
+
+1. Phase 3.4/5.3 — merged history pagination, `search`/`type`/`status`/date-range filters, and its own `summary`/`filteredSummary`.
+2. Phase 5.2 — zero-filled A–F zone summary.
+3. Phase 6 — additive `require_once` + four `case` blocks on both entrypoints, including `get_jamaah_payment_summary` and `get_jamaah_payment_detail`.
+4. Phase 7 — HTTP matrices, payload integrity, and regression checks on the routed entrypoints.

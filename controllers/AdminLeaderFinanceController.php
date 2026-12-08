@@ -32,8 +32,13 @@
  * `get_finance_overview` (contract §7.1) and `get_organization_finance`
  * (contract §7.4); the remaining actions and the entrypoint wiring stay pending.
  *
- * The `Obligation` / `AdminTransaction` detail normalizers (Phase 3.2) and the
- * jamaah list query (Phase 4.2) must reuse the primitives defined here.
+ * Phase 3.1 / 3.2 / 3.5 and 4.2 / 4.3 (tasks.md §3.1, §3.2, §3.5, §4.2, §4.3):
+ * the jamaah read model. `buildJamaahAggregateRowsSql()` is the one scoped
+ * aggregate query behind the list, its counters, and `filterOptions.batches`;
+ * `fetchJamaahObligations()` / `fetchJamaahTransactions()` normalize the detail
+ * payload to the contract §6.7 / §6.8 shapes. This mounts
+ * `get_jamaah_payment_summary` (contract §7.2) and `get_jamaah_payment_detail`
+ * (contract §7.3).
  *
  * Contract rules encoded here:
  * - `data` is present on `200` only; error responses never carry partial data.
@@ -206,6 +211,13 @@ class AdminLeaderFinanceController
   private const MSG_TRANSACTION_LIMIT = 'transactionLimit harus bilangan bulat antara 1 dan 50.';
   private const MSG_USER_ID = 'userId harus bilangan bulat positif.';
 
+  /**
+   * Detail lookup of an id that is not an existing jamaah account. The contract
+   * catalogue has no entry for this case, so it is answered as a `400` with the
+   * `userId` field and the same envelope as every other validation failure.
+   */
+  private const MSG_JAMAAH_NOT_FOUND = 'Jamaah tidak ditemukan.';
+
   /** Guards the one-time `SET time_zone` per request. */
   private $financeSessionPrepared = false;
 
@@ -373,6 +385,144 @@ class AdminLeaderFinanceController
       ]);
     } catch (Throwable $e) {
       $this->respondServerError('Failed to build the organization finance list', $e);
+    }
+  }
+
+  /**
+   * Build the design 03 jamaah payment list (contract §7.2).
+   *
+   * `summary` covers the whole role scope, so an admin `zone` / `batch` filter
+   * never narrows it; `filteredSummary`, `items`, and `pagination` follow every
+   * filter. Aggregate statuses are derived in SQL so the counters, the page, and
+   * the ordering share one predicate.
+   */
+  public function getJamaahPaymentSummary($data)
+  {
+    // 0. a missing body must behave like an empty one, never a type error
+    $data = is_array($data) ? $data : [];
+
+    // 1. resolve the caller and the effective scope before any payload field is read
+    $errors = [];
+    $context = $this->getFinanceContext($data, $errors);
+    $scope = $context['scope'];
+
+    // 2. admin zone/batch were validated with the scope; validate the rest here
+    $search = $this->validateSearch($data, $errors);
+    $status = $this->validateEnum(
+      $data,
+      'status',
+      self::OBLIGATION_STATUSES,
+      self::FILTER_ALL,
+      self::MSG_STATUS_JAMAAH,
+      $errors
+    );
+    $pagination = $this->validatePagination($data, $errors);
+    $this->assertValidInput($errors);
+
+    try {
+      // 3. pin the connection to WIB before any timestamp is formatted
+      $this->prepareFinanceSession();
+
+      // 4. the header cards ignore admin filters but stay inside the role scope
+      $summaryRow = $this->fetchJamaahAggregateSummary(
+        $this->buildRoleScope($scope),
+        '',
+        self::FILTER_ALL
+      );
+
+      // 5. the footer and the page follow the effective scope plus search/status
+      $filteredRow = $this->fetchJamaahAggregateSummary($scope, $search, $status);
+      $total = (int) ($filteredRow['total_jamaah'] ?? 0);
+      $totalPages = $total > 0 ? (int) ceil($total / $pagination['perPage']) : 0;
+
+      // 6. a page past the last row (or an empty result) yields items: []
+      $items = [];
+
+      if ($total > 0 && $pagination['page'] <= $totalPages) {
+        $offset = ($pagination['page'] - 1) * $pagination['perPage'];
+        $items = $this->fetchJamaahAggregatePage(
+          $scope,
+          $search,
+          $status,
+          $pagination['perPage'],
+          $offset
+        );
+      }
+
+      $this->respond(200, 'success', 'Ringkasan pembayaran jamaah berhasil diambil.', [
+        'capabilities' => $context['capabilities'],
+        'scope' => $scope,
+        'summary' => $this->buildJamaahSummaryBlock($summaryRow, true),
+        'filteredSummary' => $this->buildJamaahSummaryBlock($filteredRow, false),
+        'items' => array_values($items),
+        'filterOptions' => [
+          'zones' => $this->buildZoneFilterOptions($scope),
+          'batches' => $this->fetchJamaahBatchOptions($scope),
+        ],
+        'pagination' => [
+          'page' => $pagination['page'],
+          'perPage' => $pagination['perPage'],
+          'total' => $total,
+          'totalPages' => $totalPages,
+        ],
+      ]);
+    } catch (Throwable $e) {
+      $this->respondServerError('Failed to build the jamaah payment summary', $e);
+    }
+  }
+
+  /**
+   * Build the design 03 detail modal (contract §7.3).
+   *
+   * The identity, obligations, and transactions always come from the database;
+   * the body only supplies `userId` and `transactionLimit`. A leader may only
+   * read a jamaah inside the session zone, checked before any row is returned.
+   */
+  public function getJamaahPaymentDetail($data)
+  {
+    // 0. a missing body must behave like an empty one, never a type error
+    $data = is_array($data) ? $data : [];
+
+    // 1. resolve the caller and the effective scope before any payload field is read
+    $errors = [];
+    $context = $this->getFinanceContext($data, $errors);
+    $scope = $context['scope'];
+
+    // 2. userId is required; transactionLimit defaults to 20 and stays within 1–50
+    $userId = $this->validateUserId($data, $errors);
+    $transactionLimit = $this->validateTransactionLimit($data, $errors);
+    $this->assertValidInput($errors);
+
+    try {
+      // 3. pin the connection to WIB before any timestamp is formatted
+      $this->prepareFinanceSession();
+
+      // 4. identity and D2 batch are read from the database, never from the body
+      $jamaah = $this->fetchJamaahIdentity($userId);
+
+      if ($jamaah === null) {
+        $this->respond(400, 'failed', self::MSG_VALIDATION, null, [
+          'userId' => self::MSG_JAMAAH_NOT_FOUND,
+        ]);
+      }
+
+      // 5. the leader cross-zone guard runs before any obligation or row is read
+      $this->requireLeaderZoneMatch($scope, $jamaah['zone']);
+
+      // 6. obligations keep inactive payment items and count verified money only
+      $obligations = $this->fetchJamaahObligations($userId);
+
+      $this->respond(200, 'success', 'Detail pembayaran jamaah berhasil diambil.', [
+        'capabilities' => $context['capabilities'],
+        'scope' => $scope,
+        'jamaah' => $jamaah,
+        'summary' => $this->buildJamaahDetailSummary($obligations),
+        'obligations' => $obligations,
+        'transactions' => $this->fetchJamaahTransactions($userId, $transactionLimit),
+        'transactionsTotal' => $this->countJamaahTransactions($userId),
+      ]);
+    } catch (Throwable $e) {
+      $this->respondServerError('Failed to build the jamaah payment detail', $e);
     }
   }
 
@@ -1641,6 +1791,649 @@ class AdminLeaderFinanceController
       'partialJamaah' => $partialJamaah,
       'unpaidJamaah' => $unpaidJamaah,
     ];
+  }
+
+  // =========================================================================
+  // JAMAAH PAYMENT LIST (tasks.md §3.1, §3.5, §4.2)
+  // =========================================================================
+
+  /**
+   * Collapse the effective scope back to the caller's role scope.
+   *
+   * The unfiltered header cards ignore an admin `zone` / `batch` filter, while a
+   * leader stays locked to the session zone (contract §6.2, §7.2).
+   *
+   * @param array<string,mixed> $scope resolved scope
+   * @return array<string,mixed>
+   */
+  private function buildRoleScope(array $scope)
+  {
+    if (($scope['zoneLocked'] ?? false) === true) {
+      return $scope;
+    }
+
+    return [
+      'zone' => self::FILTER_ALL,
+      'batch' => self::FILTER_ALL,
+      'zoneLocked' => false,
+      'batchLocked' => false,
+    ];
+  }
+
+  /**
+   * The per-obligation status expression used by the SQL aggregate. It mirrors
+   * `normalizeObligationStatus()` exactly: the D2 manual override wins, then the
+   * verified ratio decides (contract §9.3).
+   */
+  private function jamaahObligationStatusSql()
+  {
+    return "
+      CASE
+        WHEN o.status = 'paid' AND NULLIF(TRIM(o.status_note), '') IS NOT NULL THEN 'paid'
+        WHEN COALESCE(tx.paid_amount, 0) <= 0 THEN 'unpaid'
+        WHEN COALESCE(tx.paid_amount, 0) < o.amount_idr THEN 'partial'
+        ELSE 'paid'
+      END
+    ";
+  }
+
+  /**
+   * Build the one scoped jamaah aggregate query (tasks.md §3.1).
+   *
+   * `users` → `user_payment_obligations` → `payment_items` → a subquery that
+   * pre-aggregates `verified` `payment_transactions` per obligation, so the join
+   * can never multiply `amount_idr`. `batch` is resolved with the D2 precedence
+   * (`keberangkatan.kloter`, active departure first). The aggregate status is
+   * derived in SQL from the same expression as the PHP normalizer, so the list,
+   * its counters, and the ordering agree.
+   *
+   * Zone scope and the D2 batch both run in SQL before `LIMIT`, so a leader
+   * count is already scoped (contract §9.12). Search and status narrow the
+   * derived rows, never the underlying money.
+   *
+   * @param array<string,mixed>  $scope  resolved scope
+   * @param string               $search trimmed literal search
+   * @param string               $status `all`, `paid`, `partial`, or `unpaid`
+   * @param array<string,mixed>  $params collected bindings
+   */
+  private function buildJamaahAggregateRowsSql(array $scope, $search, $status, array &$params)
+  {
+    $innerClauses = ["u.role = 'user'"];
+
+    // 1. the zone scope is index-friendly and identical for both roles
+    $zone = $this->trimOrNull($scope['zone'] ?? null);
+
+    if ($zone !== null && $zone !== self::FILTER_ALL) {
+      $innerClauses[] = 'u.zona = :zoneFilter';
+      $params['zoneFilter'] = $zone;
+    }
+
+    $statusExpr = $this->jamaahObligationStatusSql();
+
+    // 2. one user row becomes one aggregate row; no per-jamaah query follows
+    $innerSql = "
+      SELECT
+        u.id AS user_id,
+        u.nama_lengkap AS full_name,
+        u.nomor_porsi AS nomor_porsi,
+        u.zona AS zona,
+        (
+          SELECT k.kloter
+          FROM keberangkatan k
+          WHERE k.user_id = u.id
+          ORDER BY (k.status_jamaah = 'aktif') DESC, k.id DESC
+          LIMIT 1
+        ) AS batch_key,
+        SUM(o.amount_idr) AS total_obligation,
+        SUM(COALESCE(tx.paid_amount, 0)) AS total_paid,
+        COUNT(o.id) AS total_items,
+        SUM(CASE WHEN {$statusExpr} = 'paid' THEN 1 ELSE 0 END) AS paid_items,
+        SUM(CASE WHEN {$statusExpr} = 'partial' THEN 1 ELSE 0 END) AS partial_items,
+        SUM(
+          CASE
+            WHEN {$statusExpr} = 'partial' OR COALESCE(tx.paid_amount, 0) > 0 THEN 1
+            ELSE 0
+          END
+        ) AS touched_items,
+        MAX(tx.last_paid_at) AS last_payment_at
+      FROM users u
+      JOIN user_payment_obligations o ON o.user_id = u.id
+      JOIN payment_items pi ON pi.id = o.payment_item_id
+      LEFT JOIN (
+        SELECT
+          obligation_id,
+          SUM(amount_idr) AS paid_amount,
+          MAX(paid_at) AS last_paid_at
+        FROM payment_transactions
+        WHERE status = 'verified'
+        GROUP BY obligation_id
+      ) tx ON tx.obligation_id = o.id
+      WHERE " . implode(' AND ', $innerClauses) . "
+      GROUP BY u.id, u.nama_lengkap, u.nomor_porsi, u.zona
+    ";
+
+    $outerClauses = [];
+
+    // 3. the D2 batch filter also applies to the derived batch column
+    $batch = $this->trimOrNull($scope['batch'] ?? null);
+
+    if ($batch !== null && $batch !== self::FILTER_ALL) {
+      $outerClauses[] = 'jrow.batch_key = :batchFilter';
+      $params['batchFilter'] = $batch;
+    }
+
+    // 4. search is a literal substring over the name and the nomor porsi (D7)
+    if ($search !== '') {
+      $pattern = $this->buildLikePattern($search);
+      $outerClauses[] = "(
+        jrow.full_name LIKE :searchFullName ESCAPE '\\\\'
+        OR jrow.nomor_porsi LIKE :searchNomorPorsi ESCAPE '\\\\'
+      )";
+      $params['searchFullName'] = $pattern;
+      $params['searchNomorPorsi'] = $pattern;
+    }
+
+    // 5. the derived aggregate status is an exact enum comparison
+    if ($status !== self::FILTER_ALL) {
+      $outerClauses[] = 'jrow.aggregate_status = :statusFilter';
+      $params['statusFilter'] = $status;
+    }
+
+    $outerWhere = $outerClauses === [] ? '1 = 1' : implode(' AND ', $outerClauses);
+
+    return "
+      SELECT
+        jrow.user_id,
+        jrow.full_name,
+        jrow.nomor_porsi,
+        jrow.zona,
+        jrow.batch_key,
+        jrow.total_obligation,
+        jrow.total_paid,
+        jrow.total_items,
+        jrow.paid_items,
+        jrow.partial_items,
+        jrow.unpaid_items,
+        jrow.aggregate_status,
+        jrow.last_payment_at
+      FROM (
+        SELECT
+          agg.user_id,
+          agg.full_name,
+          agg.nomor_porsi,
+          agg.zona,
+          agg.batch_key,
+          agg.total_obligation,
+          agg.total_paid,
+          agg.total_items,
+          agg.paid_items,
+          agg.partial_items,
+          (agg.total_items - agg.paid_items - agg.partial_items) AS unpaid_items,
+          CASE
+            WHEN agg.paid_items = agg.total_items THEN 'paid'
+            WHEN agg.touched_items > 0 THEN 'partial'
+            ELSE 'unpaid'
+          END AS aggregate_status,
+          agg.last_payment_at
+        FROM ({$innerSql}) agg
+      ) jrow
+      WHERE {$outerWhere}
+    ";
+  }
+
+  /**
+   * Sum one set of scoped jamaah rows into the list counters.
+   *
+   * `total_jamaah` is the matching jamaah count, so it also drives
+   * `pagination.total` (contract §9.7).
+   *
+   * @param array<string,mixed> $scope  resolved scope
+   * @param string              $search trimmed literal search
+   * @param string              $status `all`, `paid`, `partial`, or `unpaid`
+   * @return array<string,mixed>
+   */
+  private function fetchJamaahAggregateSummary(array $scope, $search, $status)
+  {
+    $params = [];
+    $rowsSql = $this->buildJamaahAggregateRowsSql($scope, $search, $status, $params);
+
+    // 1. jamaah with zero obligations never reach this derived table
+    $sql = "
+      SELECT
+        COALESCE(SUM(filtered.total_obligation), 0) AS total_obligation,
+        COALESCE(SUM(filtered.total_paid), 0) AS total_paid,
+        COUNT(*) AS total_jamaah,
+        COALESCE(SUM(CASE WHEN filtered.aggregate_status = 'paid' THEN 1 ELSE 0 END), 0) AS paid_jamaah,
+        COALESCE(SUM(CASE WHEN filtered.aggregate_status = 'partial' THEN 1 ELSE 0 END), 0) AS partial_jamaah,
+        COALESCE(SUM(CASE WHEN filtered.aggregate_status = 'unpaid' THEN 1 ELSE 0 END), 0) AS unpaid_jamaah
+      FROM ({$rowsSql}) filtered
+    ";
+
+    $rows = $this->fetchAllRows($sql, $params);
+
+    return $rows[0] ?? [];
+  }
+
+  /**
+   * Fetch one page of scoped jamaah rows in the contract order:
+   * `unpaid` → `partial` → `paid`, then `fullName` ASC, then `userId` ASC.
+   *
+   * @param array<string,mixed> $scope  resolved scope
+   * @param string              $search trimmed literal search
+   * @param string              $status `all`, `paid`, `partial`, or `unpaid`
+   * @param int                 $limit  page size
+   * @param int                 $offset zero-based row offset
+   * @return array<int,array<string,mixed>>
+   */
+  private function fetchJamaahAggregatePage(array $scope, $search, $status, $limit, $offset)
+  {
+    $params = [
+      'rowLimit' => (int) $limit,
+      'rowOffset' => (int) $offset,
+    ];
+    $rowsSql = $this->buildJamaahAggregateRowsSql($scope, $search, $status, $params);
+
+    // 1. the status rank lives in SQL so pagination is deterministic
+    $sql = "
+      SELECT *
+      FROM ({$rowsSql}) ordered
+      ORDER BY
+        CASE ordered.aggregate_status
+          WHEN 'unpaid' THEN 0
+          WHEN 'partial' THEN 1
+          ELSE 2
+        END ASC,
+        ordered.full_name ASC,
+        ordered.user_id ASC
+      LIMIT :rowLimit OFFSET :rowOffset
+    ";
+
+    $items = [];
+
+    // 2. normalize before responding so raw SQL types never leak
+    foreach ($this->fetchAllRows($sql, $params) as $row) {
+      $items[] = $this->normalizeJamaahPaymentRow($row);
+    }
+
+    return $items;
+  }
+
+  /**
+   * Map one aggregate row to the contract §6.4 `JamaahPaymentRow`.
+   *
+   * @param array<string,mixed> $row aggregate row
+   * @return array<string,mixed>
+   */
+  private function normalizeJamaahPaymentRow(array $row)
+  {
+    $totalObligation = $this->toIdrInt($row['total_obligation'], 'jamaah total obligation');
+    $totalPaid = $this->toIdrInt($row['total_paid'], 'jamaah total paid');
+
+    return [
+      'userId' => (int) $row['user_id'],
+      'fullName' => (string) $row['full_name'],
+      'nomorPorsi' => $this->nullIfBlank($row['nomor_porsi']),
+      'zone' => $this->nullIfBlank($row['zona']),
+      'batch' => $this->nullIfBlank($row['batch_key']),
+      'totalObligation' => $totalObligation,
+      'totalPaid' => $totalPaid,
+      'totalOutstanding' => max($totalObligation - $totalPaid, 0),
+      'paidPercentage' => min(100.0, $this->toPercentage($totalPaid, $totalObligation)),
+      'status' => (string) $row['aggregate_status'],
+      'lastPaymentAt' => $this->formatWibTimestamp($row['last_payment_at']),
+    ];
+  }
+
+  /**
+   * Build one summary block. `filteredSummary` omits `paidPercentage` because
+   * the stat cards read the unfiltered `summary` (contract §7.2).
+   *
+   * @param array<string,mixed> $row               aggregate counters
+   * @param bool                $includePercentage `true` for `summary`
+   * @return array<string,mixed>
+   */
+  private function buildJamaahSummaryBlock(array $row, $includePercentage)
+  {
+    $totalObligation = $this->toIdrInt($row['total_obligation'] ?? 0, 'jamaah summary obligation');
+    $totalPaid = $this->toIdrInt($row['total_paid'] ?? 0, 'jamaah summary paid');
+
+    $block = [
+      'totalObligation' => $totalObligation,
+      'totalPaid' => $totalPaid,
+      'totalOutstanding' => max($totalObligation - $totalPaid, 0),
+    ];
+
+    if ($includePercentage === true) {
+      $block['paidPercentage'] = min(100.0, $this->toPercentage($totalPaid, $totalObligation));
+    }
+
+    $block['totalJamaah'] = (int) ($row['total_jamaah'] ?? 0);
+    $block['paidJamaah'] = (int) ($row['paid_jamaah'] ?? 0);
+    $block['partialJamaah'] = (int) ($row['partial_jamaah'] ?? 0);
+    $block['unpaidJamaah'] = (int) ($row['unpaid_jamaah'] ?? 0);
+
+    return $block;
+  }
+
+  /**
+   * `filterOptions.batches`: the distinct D2 kloter values of the scoped jamaah
+   * rows, never hardcoded (contract §7.2, tasks.md §3.5). A leader can only see
+   * the batches of the session zone because the scope is already locked.
+   *
+   * @param array<string,mixed> $scope resolved scope
+   * @return array<int,string>
+   */
+  private function fetchJamaahBatchOptions(array $scope)
+  {
+    $params = [];
+    $rowsSql = $this->buildJamaahAggregateRowsSql($scope, '', self::FILTER_ALL, $params);
+
+    $sql = "
+      SELECT DISTINCT scoped.batch_key
+      FROM ({$rowsSql}) scoped
+      WHERE scoped.batch_key IS NOT NULL
+    ";
+
+    $batches = [];
+
+    foreach ($this->fetchAllRows($sql, $params) as $row) {
+      $batch = $this->nullIfBlank($row['batch_key']);
+
+      if ($batch !== null) {
+        $batches[] = $batch;
+      }
+    }
+
+    // 1. kloter values are often numeric; natural order keeps 9 before 10
+    usort($batches, 'strnatcmp');
+
+    return $batches;
+  }
+
+  // =========================================================================
+  // JAMAAH PAYMENT DETAIL (tasks.md §3.2, §4.3)
+  // =========================================================================
+
+  /**
+   * Load one jamaah identity plus the D2 batch. Returns `null` when the id is
+   * not an existing jamaah account, so the action can answer `400` and never
+   * treat a body id as an identity authority.
+   *
+   * @param int $userId validated `userId`
+   * @return array<string,mixed>|null
+   */
+  private function fetchJamaahIdentity($userId)
+  {
+    $sql = "
+      SELECT
+        u.id,
+        u.nama_lengkap,
+        u.nomor_porsi,
+        u.zona,
+        (
+          SELECT k.kloter
+          FROM keberangkatan k
+          WHERE k.user_id = u.id
+          ORDER BY (k.status_jamaah = 'aktif') DESC, k.id DESC
+          LIMIT 1
+        ) AS batch_key
+      FROM users u
+      WHERE u.id = :userId AND u.role = 'user'
+      LIMIT 1
+    ";
+
+    $rows = $this->fetchAllRows($sql, ['userId' => (int) $userId]);
+
+    if ($rows === []) {
+      return null;
+    }
+
+    $row = $rows[0];
+
+    return [
+      'userId' => (int) $row['id'],
+      'fullName' => (string) $row['nama_lengkap'],
+      'nomorPorsi' => $this->nullIfBlank($row['nomor_porsi']),
+      'zone' => $this->nullIfBlank($row['zona']),
+      'batch' => $this->nullIfBlank($row['batch_key']),
+    ];
+  }
+
+  /**
+   * Load every obligation of one jamaah normalized to the contract §6.7 shape.
+   *
+   * `payment_items` is joined without an `is_active` filter, so obligations of a
+   * deactivated item survive with their history (BR-09). Verified money comes
+   * from a per-obligation pre-aggregate and the D2 override is honored.
+   *
+   * @param int $userId validated `userId`
+   * @return array<int,array<string,mixed>>
+   */
+  private function fetchJamaahObligations($userId)
+  {
+    $sql = "
+      SELECT
+        o.id,
+        o.payment_item_id,
+        o.amount_idr,
+        o.status AS stored_status,
+        o.status_note,
+        o.due_date,
+        pi.name,
+        pi.description,
+        pi.category,
+        COALESCE(tx.paid_amount, 0) AS paid_amount,
+        tx.last_paid_at
+      FROM user_payment_obligations o
+      JOIN payment_items pi ON pi.id = o.payment_item_id
+      LEFT JOIN (
+        SELECT
+          obligation_id,
+          SUM(amount_idr) AS paid_amount,
+          MAX(paid_at) AS last_paid_at
+        FROM payment_transactions
+        WHERE status = 'verified'
+        GROUP BY obligation_id
+      ) tx ON tx.obligation_id = o.id
+      WHERE o.user_id = :userId
+      ORDER BY o.id ASC
+    ";
+
+    $obligations = [];
+
+    foreach ($this->fetchAllRows($sql, ['userId' => (int) $userId]) as $row) {
+      $amount = $this->toIdrInt($row['amount_idr'], 'obligation amount');
+      $paidAmount = $this->toIdrInt($row['paid_amount'], 'obligation paid amount');
+
+      $obligations[] = [
+        'id' => (int) $row['id'],
+        'paymentItemId' => (int) $row['payment_item_id'],
+        'name' => (string) $row['name'],
+        'description' => $this->nullIfBlank($row['description']),
+        'category' => (string) $row['category'],
+        'amount' => $amount,
+        'paidAmount' => $paidAmount,
+        'remainingAmount' => max($amount - $paidAmount, 0),
+        'status' => $this->normalizeObligationStatus(
+          $amount,
+          $paidAmount,
+          $row['stored_status'],
+          $row['status_note']
+        ),
+        'dueDate' => $this->formatDateOnly($row['due_date']),
+        'lastPaymentAt' => $paidAmount > 0 ? $this->formatWibTimestamp($row['last_paid_at']) : null,
+      ];
+    }
+
+    return $obligations;
+  }
+
+  /**
+   * Build the contract §7.3 detail `summary` from normalized obligations.
+   *
+   * `totalItems = paidItems + partialItems + unpaidItems`, `totalPaid` is the
+   * verified-only sum, and `nextDueDate` is the earliest deadline among the
+   * obligations that are not paid yet (contract §7.3).
+   *
+   * @param array<int,array<string,mixed>> $obligations normalized rows
+   * @return array<string,mixed>
+   */
+  private function buildJamaahDetailSummary(array $obligations)
+  {
+    $totalObligation = 0;
+    $totalPaid = 0;
+    $paidItems = 0;
+    $partialItems = 0;
+    $unpaidItems = 0;
+    $nextDueDate = null;
+
+    foreach ($obligations as $obligation) {
+      // 1. accumulate money and the final post-override status counts
+      $totalObligation += (int) $obligation['amount'];
+      $totalPaid += (int) $obligation['paidAmount'];
+
+      if ($obligation['status'] === self::DERIVED_PAID) {
+        $paidItems++;
+      } elseif ($obligation['status'] === self::DERIVED_PARTIAL) {
+        $partialItems++;
+      } else {
+        $unpaidItems++;
+      }
+
+      // 2. the next deadline is the earliest one on a non-paid obligation
+      if (
+        $obligation['status'] !== self::DERIVED_PAID
+        && $obligation['dueDate'] !== null
+        && ($nextDueDate === null || $obligation['dueDate'] < $nextDueDate)
+      ) {
+        $nextDueDate = $obligation['dueDate'];
+      }
+    }
+
+    $totalObligation = $this->toIdrInt($totalObligation, 'detail total obligation');
+    $totalPaid = $this->toIdrInt($totalPaid, 'detail total paid');
+
+    return [
+      'totalObligation' => $totalObligation,
+      'totalPaid' => $totalPaid,
+      'totalOutstanding' => max($totalObligation - $totalPaid, 0),
+      'paidPercentage' => min(100.0, $this->toPercentage($totalPaid, $totalObligation)),
+      'totalItems' => count($obligations),
+      'paidItems' => $paidItems,
+      'partialItems' => $partialItems,
+      'unpaidItems' => $unpaidItems,
+      'nextDueDate' => $nextDueDate,
+    ];
+  }
+
+  /**
+   * Load the newest transactions of one jamaah normalized to the contract §6.8
+   * `AdminTransaction` shape: the frozen FX snapshot is copied as stored (the
+   * live `exchange_rates` cache is never queried) and the status is normalized
+   * with the D6 map.
+   *
+   * @param int $userId validated `userId`
+   * @param int $limit  validated `transactionLimit`
+   * @return array<int,array<string,mixed>>
+   */
+  private function fetchJamaahTransactions($userId, $limit)
+  {
+    $params = [
+      'userId' => (int) $userId,
+      'rowLimit' => (int) $limit,
+    ];
+
+    // 1. order by the payment timestamp, then the id as the stable tie-breaker
+    $sql = "
+      SELECT
+        t.id,
+        t.reference_no,
+        t.obligation_id,
+        t.amount_idr,
+        t.original_currency,
+        t.original_amount,
+        t.exchange_rate,
+        t.exchange_rate_date,
+        t.method,
+        t.paid_at,
+        t.status,
+        t.notes,
+        recorder.nama_lengkap AS recorded_by_name,
+        pi.name AS payment_item_name,
+        pi.category
+      FROM payment_transactions t
+      JOIN user_payment_obligations o ON o.id = t.obligation_id
+      JOIN payment_items pi ON pi.id = o.payment_item_id
+      LEFT JOIN users recorder ON recorder.id = t.recorded_by
+      WHERE t.user_id = :userId
+      ORDER BY t.paid_at DESC, t.id DESC
+      LIMIT :rowLimit
+    ";
+
+    $transactions = [];
+
+    foreach ($this->fetchAllRows($sql, $params) as $row) {
+      $transactions[] = $this->normalizeAdminTransactionRow($row);
+    }
+
+    return $transactions;
+  }
+
+  /**
+   * Map one joined `payment_transactions` row to the contract §6.8 shape.
+   *
+   * `currency` is always `IDR`; the foreign amount, rate, and rate date are only
+   * emitted for a payment that recorded an original currency, and they are the
+   * stored snapshot rather than a recomputed value.
+   *
+   * @param array<string,mixed> $row joined row
+   * @return array<string,mixed>
+   */
+  private function normalizeAdminTransactionRow(array $row)
+  {
+    $originalCurrency = $this->nullIfBlank($row['original_currency']);
+    $originalCurrency = $originalCurrency === null ? null : strtoupper($originalCurrency);
+    $hasForeignAmount = $originalCurrency !== null;
+
+    return [
+      'id' => (int) $row['id'],
+      'referenceNo' => (string) $row['reference_no'],
+      'obligationId' => (int) $row['obligation_id'],
+      'paymentItemName' => (string) $row['payment_item_name'],
+      'category' => (string) $row['category'],
+      'amount' => $this->toIdrInt($row['amount_idr'], 'transaction amount'),
+      'currency' => 'IDR',
+      'originalCurrency' => $originalCurrency,
+      'originalAmount' => $hasForeignAmount
+        ? $this->toDecimalFloat($row['original_amount'], 2)
+        : null,
+      'exchangeRate' => $hasForeignAmount
+        ? $this->toDecimalFloat($row['exchange_rate'], 4)
+        : null,
+      'exchangeRateDate' => $hasForeignAmount
+        ? $this->formatDateOnly($row['exchange_rate_date'])
+        : null,
+      'method' => $this->nullIfBlank($row['method']),
+      'paidAt' => $this->formatWibTimestamp($row['paid_at']),
+      'status' => $this->normalizeTransactionStatus(self::STATUS_SOURCE_JAMAAH, $row['status']),
+      'notes' => $this->nullIfBlank($row['notes']),
+      'recordedBy' => $this->nullIfBlank($row['recorded_by_name']),
+    ];
+  }
+
+  /**
+   * Count every transaction row of one jamaah, independent of the page limit
+   * (contract §7.3 `transactionsTotal`).
+   *
+   * @param int $userId validated `userId`
+   */
+  private function countJamaahTransactions($userId)
+  {
+    $sql = "SELECT COUNT(*) AS total_rows FROM payment_transactions WHERE user_id = :userId";
+
+    $rows = $this->fetchAllRows($sql, ['userId' => (int) $userId]);
+
+    return (int) ($rows[0]['total_rows'] ?? 0);
   }
 
   // =========================================================================
