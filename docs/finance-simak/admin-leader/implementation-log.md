@@ -2,7 +2,7 @@
 
 **Purpose:** chronological, technical record of the PHP backend work for the six shared read-only Admin & Leader finance actions. This file is the raw material for the later Frontend API reference, so every entry must keep exact field names, defaults, error messages, ordering rules, and verification evidence.
 
-**Status:** Phase 1 complete (additive table + deterministic seed applied locally), Phase 2 complete (shared controller foundation: envelope, session/scope guard, validators, serializers, status authority), Phase 3 complete (shared read model, including the unified ledger), Phase 6 complete (the six actions are mounted on both `api/admin.php` and `api/leader.php` with additive edits), Phase 7.1–7.2 complete (static checks + SQL/response number reconciliation), Phase 7.3–7.4 complete (Admin HTTP matrix + Leader scope matrix), and Phase 7.5–7.6 complete (payload integrity + error envelope/leak checks). Phase 7.7 and Phase 8 are pending.
+**Status:** Phase 1 complete (additive table + deterministic seed applied locally), Phase 2 complete (shared controller foundation: envelope, session/scope guard, validators, serializers, status authority), Phase 3 complete (shared read model, including the unified ledger), Phase 6 complete (the six actions are mounted on both `api/admin.php` and `api/leader.php` with additive edits), and Phase 7 complete (7.1–7.7: static checks, SQL reconciliation, Admin/Leader HTTP matrices, payload integrity, error-envelope/leak checks, and regression). Phase 8 is pending.
 
 **Contract:** `docs/finance-simak/admin-leader/api-contract.md` (§1–§12)
 **Task plan:** `docs/finance-simak/admin-leader/tasks.md` (Phases 0–8)
@@ -56,7 +56,7 @@
 | 4 — Endpoints A (overview, jamaah) | 4.1–4.3 | Complete: 4.1, 4.2, 4.3 implemented and CLI-verified for both roles |
 | 5 — Endpoints B (organization, zone, history) | 5.1–5.3 | Complete: 5.1, 5.2, 5.3 implemented and CLI-verified for both roles |
 | 6 — Entrypoint wiring | 6.1–6.3 | Complete: 6.1, 6.2, 6.3 (additive `require_once` + six `case` blocks on both entrypoints, live HTTP smoke checks passed) |
-| 7 — Verification | 7.1–7.7 | In progress: 7.1–7.6 done (static greps, SQL reconciliation, Admin/Leader HTTP matrices, payload integrity, error envelope/leak checks all clean); 7.7 pending |
+| 7 — Verification | 7.1–7.7 | Complete: 7.1–7.7 (static greps, SQL reconciliation, Admin/Leader HTTP matrices, payload integrity, error envelope/leaks, regression all clean) |
 | 8 — Handoff and acceptance | 8.1–8.2 | Not started |
 
 ---
@@ -1039,3 +1039,53 @@ Live checks ran through Apache with throwaway session files (`user_id` only, rol
 1. Phase 7.7 — existing admin/leader action regression, `logs/api_request_*.log` coverage of all six actions, and `git status` cleanliness.
 2. Decision on the organization-list `summary` + `zone` inconsistency from the 7.3–7.4 entry.
 3. Phase 8.1–8.2 — Frontend API reference, SQL change list, acceptance checklist.
+
+---
+
+## Phase 7.7 — Regression and workspace cleanliness (Phase 7 closed)
+
+**Date:** 2026-12-09
+**Runtime:** PHP 8.2.12 under XAMPP Apache (`http://localhost/simak_api/api`), MariaDB 10.4.32, database `simak_db`; throwaway `user_id`-only session files for admin id 1 and leader id 296 (zone F), removed afterwards.
+**Scope:** verification only — no `.php`, `.sql`, seed, or protected-table change.
+
+### Files touched
+
+| File | Change |
+| ---- | ------ |
+| `docs/finance-simak/admin-leader/tasks.md` | 7.7 checked off with a batch note; Phase 7 is now fully checked. |
+| `docs/finance-simak/admin-leader/implementation-log.md` | This entry; header status and progress board row 7 updated. |
+
+### What changed
+
+- **Legacy action probes (3).** `admin.php get_users_list`, `admin.php get_events`, and `leader.php get_events` without payload identity, compared against the Phase 6 baseline recorded in this log.
+- **Log coverage.** Counted the six finance action names in today's request log.
+- **Workspace scan.** `git status --porcelain --untracked-files=all`, `git diff --stat`, leftover scan in `C:\xampp\tmp` and the temp workspace, and `database/seeds/` contents.
+
+### Verification
+
+| Check | Expected | Actual |
+| ----- | -------- | ------ |
+| `admin.php get_events` (admin cookie) | unchanged `200` `Daftar event berhasil diambil` | match |
+| `admin.php get_users_list` (admin cookie) | unchanged `200` success envelope with a user list | `200` `Successfully retrieved all users.`, list payload |
+| `leader.php get_events` (no payload identity) | unchanged `400` `Leader ID atau Zone diperlukan untuk otorisasi.` | match |
+| Entrypoint/controller diff vs HEAD | none | `git diff --stat` empty; `api/admin.php`, `api/leader.php`, `controllers/AdminLeaderFinanceController.php` byte-identical to commit `cbbb6fd` |
+| `logs/api_request_2026-12-09.log` | all six actions present | `get_finance_overview` 39, `get_jamaah_payment_summary` 28, `get_jamaah_payment_detail` 24, `get_organization_finance` 21, `get_zone_finance_summary` 12, `get_finance_transaction_history` 21 |
+| Untracked files | none | `git status --untracked-files=all` clean |
+| Temp harness / probe / session leftovers | none from this phase | probe dumps and both `sess_*` files deleted; no `p7*` files in the temp workspace (one pre-existing `sess_*` dated 2026-11-27 remains untouched) |
+| `database/seeds/` | expected seeds only | `finance_jamaah.sql`, `finance_organization.sql` |
+
+### Deviations and clarifications
+
+- **Regression depth.** Only the three baseline actions proven in Phase 6 were re-probed live; the remaining legacy actions are covered by the byte-identical entrypoints and untouched controllers rather than by per-action HTTP calls.
+- **Log counts are cumulative.** The per-action counts span every Phase 7 probe session today, not this batch alone.
+
+### State after this batch
+
+- Phase 7 (7.1–7.7) is complete: all checkboxes in `tasks.md` Phase 7 are `[x]`.
+- `controllers/AdminLeaderFinanceController.php`, `api/admin.php`, `api/leader.php`, `api/user.php`, `api/auth.php`, `controllers/JamaahFinanceController.php`, `database/`, and every non-finance file are byte-identical to the Phase 6 end state. `simak_db` untouched (27 seeded `organization_transactions` rows, 5 obligations, 8 `payment_transactions`).
+- Repo diff for this batch is limited to `tasks.md` and this log.
+
+### Open items
+
+1. Decision on the organization-list `summary` + `zone` inconsistency from the 7.3–7.4 entry (no code change made).
+2. Phase 8.1–8.2 — Frontend API reference, the single `organization_transactions` SQL change list, and the acceptance checklist.

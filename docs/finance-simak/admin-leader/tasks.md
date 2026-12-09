@@ -386,10 +386,12 @@ Exact Indonesian messages come from contract §8 verbatim; do not paraphrase.
 > **Batch 3 (2026-12-09):** 7.5–7.6 closed without touching production code. 29 live probes (13 success, 12 validation `400`, 4 `401`) parsed clean: 0 quoted numerics on `200` (`"totalPaid":37000000`, `"paidPercentage":63.8`, `"userId":43`, `"page":9`), all 10 observed nullable fields emit `null` and never `""`, empty results return `items: []` with `totalPages 0` (and `1` only for a page past the end), 45 ISO timestamps all end `+07:00`, and no transaction status is `corrected` (it survives only as an accepted `filterOptions.statuses` enum value). Every `400` is `status: "failed"` + `Parameter permintaan tidak valid.` + exactly one `errors` key and no `data`; every `401` carries only `status`/`message`; no `200` reported `failed`, and no response leaked SQL, table names, or stack text. No `500` occurred, so that path was confirmed statically (`respondServerError()` emits the fixed Indonesian message and logs the cause). The date-only `occurredAt` → `T00:00:00+07:00` case is not observable from current fixtures (0 of 27 organization rows sit at `00:00:00`); the single formatter path was checked in code instead.
 
 ### 7.7 Regression
-- [ ] Existing admin actions (for example `get_users_list`, `get_events`) still behave identically.
-- [ ] Existing leader actions still behave identically.
-- [ ] `logs/api_request_YYYY-MM-DD.log` records all six actions.
-- [ ] `git status` shows only intended files; no temporary harness, session file, or seed leftover outside `database/seeds/`.
+- [x] Existing admin actions (for example `get_users_list`, `get_events`) still behave identically.
+- [x] Existing leader actions still behave identically.
+- [x] `logs/api_request_YYYY-MM-DD.log` records all six actions.
+- [x] `git status` shows only intended files; no temporary harness, session file, or seed leftover outside `database/seeds/`.
+
+> **Batch 4 (2026-12-09):** 7.7 closed Phase 7. `admin.php get_users_list` → `200` `Successfully retrieved all users.`; `admin.php get_events` → `200` `Daftar event berhasil diambil`; `leader.php get_events` without payload identity → `400` `Leader ID atau Zone diperlukan untuk otorisasi.` (both match the Phase 6 baseline). `api/admin.php`, `api/leader.php`, and the controller are byte-identical to the Phase 6 commit, so the rest of the legacy surface is unchanged by construction. `logs/api_request_2026-12-09.log` contains all six finance actions (`get_finance_overview` 39, `get_jamaah_payment_summary` 28, `get_jamaah_payment_detail` 24, `get_organization_finance` 21, `get_zone_finance_summary` 12, `get_finance_transaction_history` 21 occurrences). No untracked files, no probe scripts or test `sess_*` files remain, and `database/seeds/` holds only the two expected seed files.
 
 ---
 
