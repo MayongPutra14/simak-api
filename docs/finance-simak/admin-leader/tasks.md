@@ -342,15 +342,17 @@ Exact Indonesian messages come from contract §8 verbatim; do not paraphrase.
 ## Phase 7 — Verification
 
 ### 7.1 Static checks
-- [ ] `php -l` on the new controller and both entrypoints (`C:\xampp\php\php.exe -l` if `php` is not on PATH).
-- [ ] Grep for `number_format`, `"Rp"`, `rtrim`, `. "0"`, and `(string)` casts on money fields.
-- [ ] Grep for `$data['user_id']`, `$data['zone']`, `$data['batch']` reads that bypass scope resolution.
+- [x] `php -l` on the new controller and both entrypoints (`C:\xampp\php\php.exe -l` if `php` is not on PATH).
+- [x] Grep for `number_format`, `"Rp"`, `rtrim`, `. "0"`, and `(string)` casts on money fields.
+- [x] Grep for `$data['user_id']`, `$data['zone']`, `$data['batch']` reads that bypass scope resolution.
 
 ### 7.2 Database assertions
-- [ ] Recompute with SQL: total obligations, verified sums, per-obligation paid sums, per-zone income/expense/balance, effective vs any-status counts, 6-month matrix.
-- [ ] Confirm pending/rejected/void rows are absent from every money total but present in `totalTransactions`.
-- [ ] Confirm `paidItems + partialItems + unpaidItems = totalItems` and that `summary` ignores filters while `filteredSummary` follows them.
-- [ ] Confirm `totalJamaahPayment` never appears in organization income/expense.
+- [x] Recompute with SQL: total obligations, verified sums, per-obligation paid sums, per-zone income/expense/balance, effective vs any-status counts, 6-month matrix.
+- [x] Confirm pending/rejected/void rows are absent from every money total but present in `totalTransactions`.
+- [x] Confirm `paidItems + partialItems + unpaidItems = totalItems` and that `summary` ignores filters while `filteredSummary` follows them.
+- [x] Confirm `totalJamaahPayment` never appears in organization income/expense.
+
+> **Batch 1 (2026-12-09):** 7.1–7.2 closed without touching production code. `php -l` clean on all three files; 0 hits for `number_format`/`"Rp"`/`rtrim`/`. "0"` and 0 `(string)` casts on money fields; the only `$data['zone']`/`$data['batch']` reads are inside the Admin branch of `buildScope()`, and `$data['user_id']` is never read. SQL recomputation matched the live Admin `200` payloads exactly (obligations `58000000`, verified `37000000`, org income/expense/balance `156000000`/`67150000`/`88850000`, org any-status count `27`, history `35` rows, 6-month matrix `2026-07`–`2026-12`, per-zone balances A–F). Pending/rejected/void rows are counted but never summed; `paidItems + partialItems + unpaidItems = totalItems` (1+2+2=5); `totalJamaahPayment` stays outside organization totals.
 
 ### 7.3 Admin HTTP matrix (`POST admin.php`, JSON body, real session cookie)
 - [ ] Six actions with defaults → `200`, `capabilities.canManage = true`, `writeActionsEnabled = false`, `scope` unlocked.

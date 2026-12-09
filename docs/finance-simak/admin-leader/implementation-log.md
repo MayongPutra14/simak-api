@@ -2,7 +2,7 @@
 
 **Purpose:** chronological, technical record of the PHP backend work for the six shared read-only Admin & Leader finance actions. This file is the raw material for the later Frontend API reference, so every entry must keep exact field names, defaults, error messages, ordering rules, and verification evidence.
 
-**Status:** Phase 1 complete (additive table + deterministic seed applied locally), Phase 2 complete (shared controller foundation: envelope, session/scope guard, validators, serializers, status authority), Phase 3 complete (shared read model, including the unified ledger), and Phase 6 complete (the six actions are mounted on both `api/admin.php` and `api/leader.php` with additive edits). Phases 7–8 are pending.
+**Status:** Phase 1 complete (additive table + deterministic seed applied locally), Phase 2 complete (shared controller foundation: envelope, session/scope guard, validators, serializers, status authority), Phase 3 complete (shared read model, including the unified ledger), Phase 6 complete (the six actions are mounted on both `api/admin.php` and `api/leader.php` with additive edits), and Phase 7.1–7.2 complete (static checks + SQL/response number reconciliation). Phase 7.3–7.7 and Phase 8 are pending.
 
 **Contract:** `docs/finance-simak/admin-leader/api-contract.md` (§1–§12)
 **Task plan:** `docs/finance-simak/admin-leader/tasks.md` (Phases 0–8)
@@ -56,7 +56,7 @@
 | 4 — Endpoints A (overview, jamaah) | 4.1–4.3 | Complete: 4.1, 4.2, 4.3 implemented and CLI-verified for both roles |
 | 5 — Endpoints B (organization, zone, history) | 5.1–5.3 | Complete: 5.1, 5.2, 5.3 implemented and CLI-verified for both roles |
 | 6 — Entrypoint wiring | 6.1–6.3 | Complete: 6.1, 6.2, 6.3 (additive `require_once` + six `case` blocks on both entrypoints, live HTTP smoke checks passed) |
-| 7 — Verification | 7.1–7.7 | Not started |
+| 7 — Verification | 7.1–7.7 | In progress: 7.1–7.2 done (static greps clean; SQL numbers match live Admin responses); 7.3–7.7 pending |
 | 8 — Handoff and acceptance | 8.1–8.2 | Not started |
 
 ---
@@ -858,3 +858,63 @@ Live checks ran through Apache with throwaway session files (`user_id` only, rol
 
 1. Phase 7.1–7.7 — static greps on the routed surface, DB assertions, the full Admin/Leader HTTP matrices (filters, pagination, date ranges, payload integrity, leak checks), and regression on existing actions.
 2. Phase 8.1–8.2 — distill this log into the Frontend API reference, list the SQL changes, and run the acceptance checklist.
+
+---
+
+## Phase 7.1–7.2 — Static checks and SQL/response number reconciliation
+
+**Date:** 2026-12-09
+**Runtime:** PHP 8.2.12 CLI (`C:/xampp/php/php.exe`), MariaDB 10.4.32, database `simak_db`; read probes through Apache `http://localhost/simak_api/api/admin.php` with throwaway `user_id`-only session files (removed afterwards).
+**Scope:** verification only — no `.php`, `.sql`, seed, or protected-table change.
+
+### Files touched
+
+| File | Change |
+| ---- | ------ |
+| `docs/finance-simak/admin-leader/tasks.md` | 7.1–7.2 checked off with a batch note. |
+| `docs/finance-simak/admin-leader/implementation-log.md` | This entry; header status and progress board row 7 updated. |
+
+### What changed
+
+- **7.1 static checks.** `php -l` reports no syntax errors on `controllers/AdminLeaderFinanceController.php`, `api/admin.php`, `api/leader.php`. A scan for `number_format`, `"Rp"`/`'Rp'`, `rtrim`, `. "0"`/`. '0'` returned 0 hits. The controller contains 31 `(string)` casts, all on identifiers/text (`reference_no`, `description`, `zone`, `type`, `status`, item/user names, `search`, `period`, `month_key`); a money-field cross-scan (`amount|total|income|expense|balance|paid|outstanding|percentage`) found 0 casts. `$data['user_id']` is never read; the only `$data['zone']`/`$data['batch']` reads (lines 1046–1083) sit inside `validateZone()`/`validateBatch()`, which are called only from the Admin branch of `buildScope()` — the Leader branch reads `$_SESSION`/`$authUser` and never the body.
+- **7.2 SQL recomputation.** Baseline from `simak_db`: obligations 5 rows / `58000000`; `payment_transactions` verified 4 / `37000000`, pending 3 / `7000000`, rejected 1 / `2000000`; `organization_transactions` posted 24 / `223150000` (income 12 / `156000000`, expense 12 / `67150000`), pending 2 / `7500000`, void 1 / `3100000`. Per-obligation verified sums: 11 `10000000`, 12 `19500000`, 13 `7500000`, 14 `0`, 15 `0`; obligation 11 carries the stored `paid` + `status_note` override at `paidAmount 10000000 < amount 12500000`. Per-zone posted balance: A `21850000`, B `10550000`, C `15200000`, D `15700000`, E `12400000`, F `13150000`; any-status row counts A4/B4/C5/D5/E5/F4 (`27`). 6-month WIB matrix (`2026-07`–`2026-12`): `0/0/0`, `17200000/6300000/4`, `0/0/0`, `18600000/7700000/4`, `0/0/0`, `12200000/4100000/4`.
+
+### Verification
+
+| Check | Expected | Actual |
+| ----- | -------- | ------ |
+| `php -l` × 3 files | no syntax errors | `No syntax errors detected` (all 3) |
+| Money formatting greps | 0 hits | 0 |
+| `(string)` casts on money fields | 0 | 0 (31 casts, all text/IDs) |
+| `$data['user_id']` reads | 0 | 0 |
+| `$data['zone']`/`$data['batch']` outside Admin scope path | 0 | 0 |
+| Overview `pilgrimSummary`/`organizationSummary` | obligations `58000000`, paid `37000000`, outstanding `21000000`; org income `156000000`, expense `67150000`, balance `88850000` | match |
+| `monthlyActivity` | 6 ascending WIB months, zero-filled | match (`2026-07` … `2026-12`, values above) |
+| Jamaah list `summary` | 1 jamaah, obligations `58000000`, paid `37000000`, `paidPercentage 63.8` | match |
+| Jamaah detail (user 43) | `totalItems 5 = paidItems 1 + partialItems 2 + unpaidItems 2`; `transactionsTotal 8` | match; obligations 11–15 match the SQL paid sums |
+| Org list `summary` vs SQL | income `156000000`, expense `67150000`, balance `88850000`, `transactionCount 27` (any status) | match; count includes 2 pending + 1 void, money does not |
+| History `summary` | `totalTransactions 35` (= 27 org + 8 jamaah), `totalIncome 156000000`, `totalExpense 67150000`, `totalJamaahPayment 37000000` | match |
+| Pending rows | count only, money 0 | history `status: pending` → `filteredSummary.totalTransactions 5`, all money `0` |
+| Rejected + void rows | count only, money 0 | history `status: cancelled` → `totalTransactions 2`, all money `0` |
+| `summary` ignores filters | unchanged under `status: unpaid` / `type: expense` / `status: posted,pending` | unchanged (`1` jamaah, `27` org rows, `35` history rows) |
+| `filteredSummary` follows filters | narrows to the filter | jamaah `status: unpaid` → `0` rows; org `type: expense` → `transactionCount 14`, balance `-67150000`; history `posted` → `28` |
+| Zone summary rows | per-zone balance = posted income − posted expense, counts any status | match for all six zones; only zone A shows `pilgrim.totalPaid 37000000` |
+| `totalJamaahPayment` in organization totals | never added | org income/expense/balance equal the org-only SQL sums |
+| Temporary probe/session files | removed | 0 leftovers (5 response dumps + 2 `sess_*` files deleted) |
+
+### Deviations and clarifications
+
+- **Leader HTTP checks deferred.** Only Admin probes were needed to reconcile 7.2's money/count assertions; the leader scope matrix is 7.4 and was not pre-empted here.
+- **Zone summary key shape.** Per-zone income/expense live under `zones[].organization`; the reconciliation used the mirrored flat `balance`/`transactionCount` plus `pilgrim`, and the organization income/expense totals came from `summary`/`totals`.
+
+### State after this batch
+
+- `controllers/AdminLeaderFinanceController.php`, `api/admin.php`, `api/leader.php`, `api/user.php`, `api/auth.php`, `controllers/JamaahFinanceController.php`, `database/`, and every non-finance file are byte-identical to the Phase 6 end state. `simak_db` is unchanged (27 seeded `organization_transactions` rows, 5 obligations, 8 `payment_transactions`).
+- Repo diff for this batch is limited to `tasks.md` and this log.
+
+### Open items
+
+1. Phase 7.3 — full Admin HTTP matrix (defaults, filter narrowing, pagination, detail validation, `period`, date ranges, unknown-action `404`).
+2. Phase 7.4 — Leader scope matrix (missing session, wrong role, no zone, body widening attempts, cross-zone `userId`, single-zone summary, `filterOptions.zones`).
+3. Phase 7.5–7.7 — payload integrity, error envelope/leak checks, existing-action regression, log coverage, and `git status` cleanliness.
+4. Phase 8.1–8.2 — Frontend API reference, SQL change list, acceptance checklist.
