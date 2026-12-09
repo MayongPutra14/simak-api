@@ -355,20 +355,22 @@ Exact Indonesian messages come from contract §8 verbatim; do not paraphrase.
 > **Batch 1 (2026-12-09):** 7.1–7.2 closed without touching production code. `php -l` clean on all three files; 0 hits for `number_format`/`"Rp"`/`rtrim`/`. "0"` and 0 `(string)` casts on money fields; the only `$data['zone']`/`$data['batch']` reads are inside the Admin branch of `buildScope()`, and `$data['user_id']` is never read. SQL recomputation matched the live Admin `200` payloads exactly (obligations `58000000`, verified `37000000`, org income/expense/balance `156000000`/`67150000`/`88850000`, org any-status count `27`, history `35` rows, 6-month matrix `2026-07`–`2026-12`, per-zone balances A–F). Pending/rejected/void rows are counted but never summed; `paidItems + partialItems + unpaidItems = totalItems` (1+2+2=5); `totalJamaahPayment` stays outside organization totals.
 
 ### 7.3 Admin HTTP matrix (`POST admin.php`, JSON body, real session cookie)
-- [ ] Six actions with defaults → `200`, `capabilities.canManage = true`, `writeActionsEnabled = false`, `scope` unlocked.
-- [ ] `zone`/`batch` filters narrow `pilgrimSummary` and the lists; invalid values → `400` with the matching field.
-- [ ] `get_jamaah_payment_summary` pagination boundaries, `status` filter, search trimming, wildcard characters.
-- [ ] `get_jamaah_payment_detail` missing/invalid `userId`, `transactionLimit` bounds, `transactionsTotal`.
-- [ ] Organization `period` (`YYYY-MM`, `YYYY-Qn`, `all`) and history `startDate`/`endDate` including the reversed-range error.
-- [ ] Unknown action keeps the existing `404` branch.
+- [x] Six actions with defaults → `200`, `capabilities.canManage = true`, `writeActionsEnabled = false`, `scope` unlocked.
+- [x] `zone`/`batch` filters narrow `pilgrimSummary` and the lists; invalid values → `400` with the matching field.
+- [x] `get_jamaah_payment_summary` pagination boundaries, `status` filter, search trimming, wildcard characters.
+- [x] `get_jamaah_payment_detail` missing/invalid `userId`, `transactionLimit` bounds, `transactionsTotal`.
+- [x] Organization `period` (`YYYY-MM`, `YYYY-Qn`, `all`) and history `startDate`/`endDate` including the reversed-range error.
+- [x] Unknown action keeps the existing `404` branch.
 
 ### 7.4 Leader scope matrix (`POST leader.php`)
-- [ ] Missing session → `401` session message; admin cookie → `401` leader-only message.
-- [ ] Leader without `zona` → `401` "Akun leader belum memiliki zona yang ditetapkan. Hubungi admin."
-- [ ] Body `zone`/`batch` cannot widen scope; responses echo the locked session scope.
-- [ ] Cross-zone `userId` → `401` "Anda tidak memiliki akses ke data di luar zona Anda."
-- [ ] `get_zone_finance_summary` returns exactly one zone row even for `zone: "all"`.
-- [ ] `filterOptions.zones` contains only the session zone.
+- [x] Missing session → `401` session message; admin cookie → `401` leader-only message.
+- [x] Leader without `zona` → `401` "Akun leader belum memiliki zona yang ditetapkan. Hubungi admin."
+- [x] Body `zone`/`batch` cannot widen scope; responses echo the locked session scope.
+- [x] Cross-zone `userId` → `401` "Anda tidak memiliki akses ke data di luar zona Anda."
+- [x] `get_zone_finance_summary` returns exactly one zone row even for `zone: "all"`.
+- [x] `filterOptions.zones` contains only the session zone.
+
+> **Batch 2 (2026-12-09):** 7.3–7.4 closed without touching production code. Admin defaults are `200` with `canManage: true`, `writeActionsEnabled: false`, `scope.zone: "all"`, both locks `false`; `zone`/`batch` narrow `pilgrimSummary` and the lists while invalid values answer `400` with one `errors` key; pagination, `status`, trimmed/literal `search`, `period`, and date-range checks all match expectations (reversed range → `errors.startDate`, unknown action → legacy `404`). Leader checks pass: no session → session `401`, admin cookie → leader-only `401`, body `zone: "A"`/`batch: "14"` ignored (`scope.zone: F`, locked), cross-zone `userId` → cross-zone `401`, zone summary → one `F` row, `filterOptions.zones` → `["F"]`. The blank-zone branch was exercised at controller level (no leader row with blank `zona` exists locally) and emits the exact `401` message. Observation recorded in the log: organization-list `summary` follows the Admin `zone` filter while jamaah/history `summary` stay role-scoped — inconsistent, left for a decision.
 
 ### 7.5 Payload integrity
 - [ ] Raw JSON: money/percentage/IDs unquoted; `transactionLimit`/`page` numbers.
