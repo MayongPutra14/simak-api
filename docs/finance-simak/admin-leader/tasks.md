@@ -318,22 +318,24 @@ Exact Indonesian messages come from contract §8 verbatim; do not paraphrase.
 ## Phase 6 — Entrypoint wiring (additive only)
 
 ### 6.1 Mount on `api/admin.php`
-- [ ] Add `require_once __DIR__ . '/../controllers/AdminLeaderFinanceController.php'` beside the existing controller require.
-- [ ] Instantiate after `$adminController` with the same `$conn`.
-- [ ] Append six `case` blocks before `default`, each passing `$requestData` and `break`ing; keep `snake_case` action names.
-- [ ] Leave CORS, logger, session bootstrap, payload parsing, and every existing case byte-identical.
+- [x] Add `require_once __DIR__ . '/../controllers/AdminLeaderFinanceController.php'` beside the existing controller require.
+- [x] Instantiate after `$adminController` with the same `$conn`.
+- [x] Append six `case` blocks before `default`, each passing `$requestData` and `break`ing; keep `snake_case` action names.
+- [x] Leave CORS, logger, session bootstrap, payload parsing, and every existing case byte-identical.
 - **Output:** `git diff api/admin.php` strictly additive.
 
 ### 6.2 Mount on `api/leader.php`
-- [ ] Mirror 6.1 with `$leaderController` untouched and the same six cases.
-- [ ] Do not change the leader CORS/logger block or the `default` branch.
+- [x] Mirror 6.1 with `$leaderController` untouched and the same six cases.
+- [x] Do not change the leader CORS/logger block or the `default` branch.
 - **Output:** `git diff api/leader.php` strictly additive; both entrypoints share one controller.
 
 ### 6.3 Scope-creep guard
-- [ ] Confirm `api/user.php` receives no new route and no finance action leaks into the jamaah surface.
-- [ ] Grep the new controller for `INSERT`/`UPDATE`/`DELETE`/`REPLACE`/`CREATE`/`DROP`/`ALTER`/`TRUNCATE` → 0 matches.
-- [ ] Confirm the six legacy tables and four Jamaah finance tables have no DDL anywhere in the diff.
+- [x] Confirm `api/user.php` receives no new route and no finance action leaks into the jamaah surface.
+- [x] Grep the new controller for `INSERT`/`UPDATE`/`DELETE`/`REPLACE`/`CREATE`/`DROP`/`ALTER`/`TRUNCATE` → 0 matches.
+- [x] Confirm the six legacy tables and four Jamaah finance tables have no DDL anywhere in the diff.
 - **Output:** diff limited to the new controller, the two entrypoints, `database/`, and tracking docs.
+
+> **Batch 1 (2026-12-09):** wiring landed on both entrypoints. `git diff --numstat` reports `30 0 api/admin.php` and `30 0 api/leader.php` — one `require_once`, one instantiation, and six `case` blocks each, nothing else. Live Apache checks: unknown action keeps the legacy `404`; no session → `401` session message; admin cookie on `leader.php` / leader cookie on `admin.php` → `401` role message; all six actions → `200` for Admin (id 1, `scope.zone: all`, `canManage: true`) and Leader (id 296, zone F, `scope.zone: F`, `canManage: false`). Controller grep for write keywords → 0 SQL statements (5 prose hits: "replace", "Drop", "deleted", `str_replace`, "dropping"). `CHECKSUM TABLE` unchanged on all 10 protected tables before vs after the edit.
 
 ---
 

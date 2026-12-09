@@ -2,7 +2,7 @@
 
 **Purpose:** chronological, technical record of the PHP backend work for the six shared read-only Admin & Leader finance actions. This file is the raw material for the later Frontend API reference, so every entry must keep exact field names, defaults, error messages, ordering rules, and verification evidence.
 
-**Status:** Phase 1 complete (additive table + deterministic seed applied locally), Phase 2 complete (shared controller foundation: envelope, session/scope guard, validators, serializers, status authority), and Phase 3 complete (shared read model, including the unified ledger). All six actions are implemented (`get_finance_overview`, `get_jamaah_payment_summary`, `get_jamaah_payment_detail`, `get_organization_finance`, `get_zone_finance_summary`, `get_finance_transaction_history`); nothing is routed yet, so Phases 6–8 are pending.
+**Status:** Phase 1 complete (additive table + deterministic seed applied locally), Phase 2 complete (shared controller foundation: envelope, session/scope guard, validators, serializers, status authority), Phase 3 complete (shared read model, including the unified ledger), and Phase 6 complete (the six actions are mounted on both `api/admin.php` and `api/leader.php` with additive edits). Phases 7–8 are pending.
 
 **Contract:** `docs/finance-simak/admin-leader/api-contract.md` (§1–§12)
 **Task plan:** `docs/finance-simak/admin-leader/tasks.md` (Phases 0–8)
@@ -55,7 +55,7 @@
 | 3 — Shared read model | 3.1–3.5 | Complete: 3.1–3.5 including the unified ledger merge, filters, summaries, and pagination |
 | 4 — Endpoints A (overview, jamaah) | 4.1–4.3 | Complete: 4.1, 4.2, 4.3 implemented and CLI-verified for both roles |
 | 5 — Endpoints B (organization, zone, history) | 5.1–5.3 | Complete: 5.1, 5.2, 5.3 implemented and CLI-verified for both roles |
-| 6 — Entrypoint wiring | 6.1–6.3 | Not started |
+| 6 — Entrypoint wiring | 6.1–6.3 | Complete: 6.1, 6.2, 6.3 (additive `require_once` + six `case` blocks on both entrypoints, live HTTP smoke checks passed) |
 | 7 — Verification | 7.1–7.7 | Not started |
 | 8 — Handoff and acceptance | 8.1–8.2 | Not started |
 
@@ -793,3 +793,68 @@ Temporary CLI harness in the OS temp directory (one process per action because `
 1. Phase 6 — additive `require_once` + six `case` blocks on both entrypoints; until then no action has an HTTP route.
 2. Phase 7 — HTTP matrices on the routed entrypoints, payload-integrity and leak checks, and regression runs for the existing admin/leader actions.
 3. Phase 8 — distillation into the Frontend API reference and the acceptance checklist.
+
+---
+
+## Phase 6.1–6.3 — Entrypoint wiring on admin.php and leader.php (additive only)
+
+**Date:** 2026-12-09
+**Runtime:** PHP 8.2.12 under XAMPP Apache (`http://localhost/simak_api/api`), MariaDB 10.4.32, database `simak_db`.
+**Scope:** `api/admin.php` and `api/leader.php` only, plus the two tracking docs. No controller change, no DDL, no seed, no entrypoint CORS/logger/payload/default edit, and no write to any protected table.
+
+### Files touched
+
+| File | Change |
+| ---- | ------ |
+| `api/admin.php` | `+30 / −0`. One `require_once` for `controllers/AdminLeaderFinanceController.php`, one `$adminLeaderFinanceController = new AdminLeaderFinanceController($conn);` after `$adminController`, and six `case` blocks added immediately before `default`. |
+| `api/leader.php` | `+30 / −0`. Same three additions mirrored after `$leaderController`; the leader CORS/logger block and the `default` branch are untouched. |
+| `docs/finance-simak/admin-leader/tasks.md` | 6.1–6.3 checked off with a batch note. |
+| `docs/finance-simak/admin-leader/implementation-log.md` | This entry; header status and progress board row 6 updated. |
+
+### What changed
+
+- **Mount points.** Both entrypoints resolve the same shared controller, so one implementation serves `POST admin.php` and `POST leader.php`. The controller keeps owning the session/role/zone guard through `resolveEntrypointRole()` + `requireSessionRole()`; the entrypoints only dispatch.
+- **Action names.** `snake_case`, identical on both files and in the order of contract §7: `get_finance_overview`, `get_organization_finance`, `get_jamaah_payment_summary`, `get_jamaah_payment_detail`, `get_zone_finance_summary`, `get_finance_transaction_history`. Each case passes `$requestData` and `break`s.
+- **Untouched surface.** CORS headers, `logIncomingRequest()`, `auth.php` bootstrap, `koneksi.php`, JSON/`$_POST` payload parsing, `$_GET['action']` precedence, every pre-existing `case`, and the legacy `default` 404 body are byte-identical.
+- **Scope handling unchanged.** Leader identity/zone still comes from the PHP session; a leader body `zone`/`batch` is ignored (proven below with `zone: "all"` on `leader.php`).
+
+### Verification
+
+Live checks ran through Apache with throwaway session files (`user_id` only, role/zone re-read by `api/auth.php`), removed afterwards. Unknown-action and no-session probes used no cookie.
+
+| Check | Expected | Actual |
+| ----- | -------- | ------ |
+| `php -l api/admin.php` / `php -l api/leader.php` | no syntax errors | `No syntax errors detected` (both) |
+| `git diff --numstat` | additions only | `30 0 api/admin.php`, `30 0 api/leader.php` |
+| Unknown action, no cookie, both entrypoints | original `404` `Endpoint tidak ditemukan atau Action salah.` | match |
+| Finance action, no session, both entrypoints | `401` `Sesi login tidak valid, silakan login kembali.`, no `data`/`errors` | match |
+| Admin cookie on `leader.php` | `401` `Endpoint ini hanya dapat diakses oleh leader.` | match |
+| Leader cookie on `admin.php` | `401` `Endpoint ini hanya dapat diakses oleh admin.` | match |
+| Admin (id 1) six actions | `200`, `capabilities.role: admin`, `canManage: true`, `scope.zone: all` | match (6/6) |
+| Admin data keys | `capabilities`+`scope` on every `200`, then per-action blocks | overview: `pilgrimSummary,organizationSummary,monthlyActivity,recentTransactions`; org list: `summary,filteredSummary,items,filterOptions,pagination`; jamaah list: same list shape; detail: `jamaah,summary,obligations,transactions,transactionsTotal`; zone summary: `summary,totals,zones`; history: `summary,filteredSummary,items,filterOptions,pagination` |
+| Leader (id 296, zone F) six actions | `200`, `capabilities.role: leader`, `canManage: false`, `scope.zone: F` | match (6/6) |
+| Leader `get_zone_finance_summary` with body `zone: "all"` | locked to session zone | match: exactly one zone row, `scope.zone: F` |
+| Regression `admin.php get_events` | unchanged `200` | `200` `Daftar event berhasil diambil` |
+| Regression `leader.php get_events` (no payload identity) | unchanged `400` `Leader ID atau Zone diperlukan untuk otorisasi.` | match |
+| `api/user.php` diff | no new route, no finance leak | no diff |
+| Controller grep `INSERT\|UPDATE\|DELETE\|REPLACE\|CREATE\|DROP\|ALTER\|TRUNCATE` | 0 SQL statements | 0 SQL (5 prose hits: "replace", "Drop", "deleted", `str_replace`, "dropping") |
+| DDL in diff | none | none (both entrypoints only) |
+| `CHECKSUM TABLE` on the 10 protected tables | identical before vs after the edit | identical: `app_settings` 2010996451, `attendances` 402448775, `events` 1814920635, `keberangkatan` 2731923509, `landing_sections` 3603662873, `users` 4201796024, `payment_items` 2942867016, `user_payment_obligations` 3542475513, `payment_transactions` 140080092, `exchange_rates` 1730191838 |
+| Temporary probe/session files | removed | 0 leftovers (`sess_*` in `C:\xampp\tmp`, htdocs probe, harness script) |
+| `git status --porcelain` | entrypoints + tracking docs only | match |
+
+### Deviations and clarifications
+
+- **`exchange_rates` baseline drift.** The Phase 1 entries recorded `exchange_rates` = `3891002012`; today's pre-edit and post-edit reads both return `1730191838`. The value is stable across the Phase 6 edit and no finance code writes this table, so the drift happened between Phase 1 and this phase (rate data), not as a side effect of the wiring. The other 9 checksums still equal the Phase 1 baseline.
+- **Session cookie name.** Local PHP serves sessions with the default `PHPSESSID` name and `sess_` file prefix; the smoke harness wrote `user_id`-only session files to `C:\xampp\tmp` because the seeded admin/leader passwords are not stored in this repo.
+
+### State after this batch
+
+- All six shared read-only actions are reachable over HTTP on both entrypoints for their matching role; cross-role and anonymous calls fail closed with the contract §8 messages.
+- `controllers/AdminLeaderFinanceController.php`, `api/user.php`, `api/auth.php`, `controllers/JamaahFinanceController.php`, `database/`, and every non-finance file are byte-identical; `simak_db` is byte-identical (checksums above) with the 27 seeded `organization_transactions` rows intact.
+- Repo diff is limited to `api/admin.php`, `api/leader.php`, and the two tracking docs.
+
+### Open items
+
+1. Phase 7.1–7.7 — static greps on the routed surface, DB assertions, the full Admin/Leader HTTP matrices (filters, pagination, date ranges, payload integrity, leak checks), and regression on existing actions.
+2. Phase 8.1–8.2 — distill this log into the Frontend API reference, list the SQL changes, and run the acceptance checklist.
