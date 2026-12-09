@@ -373,15 +373,17 @@ Exact Indonesian messages come from contract §8 verbatim; do not paraphrase.
 > **Batch 2 (2026-12-09):** 7.3–7.4 closed without touching production code. Admin defaults are `200` with `canManage: true`, `writeActionsEnabled: false`, `scope.zone: "all"`, both locks `false`; `zone`/`batch` narrow `pilgrimSummary` and the lists while invalid values answer `400` with one `errors` key; pagination, `status`, trimmed/literal `search`, `period`, and date-range checks all match expectations (reversed range → `errors.startDate`, unknown action → legacy `404`). Leader checks pass: no session → session `401`, admin cookie → leader-only `401`, body `zone: "A"`/`batch: "14"` ignored (`scope.zone: F`, locked), cross-zone `userId` → cross-zone `401`, zone summary → one `F` row, `filterOptions.zones` → `["F"]`. The blank-zone branch was exercised at controller level (no leader row with blank `zona` exists locally) and emits the exact `401` message. Observation recorded in the log: organization-list `summary` follows the Admin `zone` filter while jamaah/history `summary` stay role-scoped — inconsistent, left for a decision.
 
 ### 7.5 Payload integrity
-- [ ] Raw JSON: money/percentage/IDs unquoted; `transactionLimit`/`page` numbers.
-- [ ] Nullable fields emit `null`; empty lists `[]`; `pagination.totalPages = 0` when empty.
-- [ ] Timestamps end `+07:00`; `occurredAt` date-only rows render `T00:00:00+07:00`.
-- [ ] `corrected` never appears in any Phase 1 response.
+- [x] Raw JSON: money/percentage/IDs unquoted; `transactionLimit`/`page` numbers.
+- [x] Nullable fields emit `null`; empty lists `[]`; `pagination.totalPages = 0` when empty.
+- [x] Timestamps end `+07:00`; `occurredAt` date-only rows render `T00:00:00+07:00`.
+- [x] `corrected` never appears in any Phase 1 response.
 
 ### 7.6 Error envelope and leak checks
-- [ ] Every `400` has `status: "failed"`, Indonesian `message`, and exactly one `errors` key with the contract §8 text.
-- [ ] Every `401` carries no `data`/`errors`; every `500` is the generic Indonesian message with no SQL, table, or stack text.
-- [ ] No response returns `200` with `status: "failed"`.
+- [x] Every `400` has `status: "failed"`, Indonesian `message`, and exactly one `errors` key with the contract §8 text.
+- [x] Every `401` carries no `data`/`errors`; every `500` is the generic Indonesian message with no SQL, table, or stack text.
+- [x] No response returns `200` with `status: "failed"`.
+
+> **Batch 3 (2026-12-09):** 7.5–7.6 closed without touching production code. 29 live probes (13 success, 12 validation `400`, 4 `401`) parsed clean: 0 quoted numerics on `200` (`"totalPaid":37000000`, `"paidPercentage":63.8`, `"userId":43`, `"page":9`), all 10 observed nullable fields emit `null` and never `""`, empty results return `items: []` with `totalPages 0` (and `1` only for a page past the end), 45 ISO timestamps all end `+07:00`, and no transaction status is `corrected` (it survives only as an accepted `filterOptions.statuses` enum value). Every `400` is `status: "failed"` + `Parameter permintaan tidak valid.` + exactly one `errors` key and no `data`; every `401` carries only `status`/`message`; no `200` reported `failed`, and no response leaked SQL, table names, or stack text. No `500` occurred, so that path was confirmed statically (`respondServerError()` emits the fixed Indonesian message and logs the cause). The date-only `occurredAt` → `T00:00:00+07:00` case is not observable from current fixtures (0 of 27 organization rows sit at `00:00:00`); the single formatter path was checked in code instead.
 
 ### 7.7 Regression
 - [ ] Existing admin actions (for example `get_users_list`, `get_events`) still behave identically.

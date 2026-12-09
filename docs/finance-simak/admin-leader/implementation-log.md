@@ -2,7 +2,7 @@
 
 **Purpose:** chronological, technical record of the PHP backend work for the six shared read-only Admin & Leader finance actions. This file is the raw material for the later Frontend API reference, so every entry must keep exact field names, defaults, error messages, ordering rules, and verification evidence.
 
-**Status:** Phase 1 complete (additive table + deterministic seed applied locally), Phase 2 complete (shared controller foundation: envelope, session/scope guard, validators, serializers, status authority), Phase 3 complete (shared read model, including the unified ledger), Phase 6 complete (the six actions are mounted on both `api/admin.php` and `api/leader.php` with additive edits), Phase 7.1–7.2 complete (static checks + SQL/response number reconciliation), and Phase 7.3–7.4 complete (Admin HTTP matrix + Leader scope matrix). Phase 7.5–7.7 and Phase 8 are pending.
+**Status:** Phase 1 complete (additive table + deterministic seed applied locally), Phase 2 complete (shared controller foundation: envelope, session/scope guard, validators, serializers, status authority), Phase 3 complete (shared read model, including the unified ledger), Phase 6 complete (the six actions are mounted on both `api/admin.php` and `api/leader.php` with additive edits), Phase 7.1–7.2 complete (static checks + SQL/response number reconciliation), Phase 7.3–7.4 complete (Admin HTTP matrix + Leader scope matrix), and Phase 7.5–7.6 complete (payload integrity + error envelope/leak checks). Phase 7.7 and Phase 8 are pending.
 
 **Contract:** `docs/finance-simak/admin-leader/api-contract.md` (§1–§12)
 **Task plan:** `docs/finance-simak/admin-leader/tasks.md` (Phases 0–8)
@@ -56,7 +56,7 @@
 | 4 — Endpoints A (overview, jamaah) | 4.1–4.3 | Complete: 4.1, 4.2, 4.3 implemented and CLI-verified for both roles |
 | 5 — Endpoints B (organization, zone, history) | 5.1–5.3 | Complete: 5.1, 5.2, 5.3 implemented and CLI-verified for both roles |
 | 6 — Entrypoint wiring | 6.1–6.3 | Complete: 6.1, 6.2, 6.3 (additive `require_once` + six `case` blocks on both entrypoints, live HTTP smoke checks passed) |
-| 7 — Verification | 7.1–7.7 | In progress: 7.1–7.4 done (static greps clean; SQL numbers match live Admin responses; Admin HTTP matrix and Leader scope matrix pass); 7.5–7.7 pending |
+| 7 — Verification | 7.1–7.7 | In progress: 7.1–7.6 done (static greps, SQL reconciliation, Admin/Leader HTTP matrices, payload integrity, error envelope/leak checks all clean); 7.7 pending |
 | 8 — Handoff and acceptance | 8.1–8.2 | Not started |
 
 ---
@@ -984,3 +984,58 @@ Live checks ran through Apache with throwaway session files (`user_id` only, rol
 3. Phase 7.7 — existing admin/leader action regression, `logs/api_request_*.log` coverage, `git status` cleanliness.
 4. Decision on the organization-list `summary` + `zone` inconsistency recorded above.
 5. Phase 8.1–8.2 — Frontend API reference, SQL change list, acceptance checklist.
+
+---
+
+## Phase 7.5–7.6 — Payload integrity and error-envelope/leak checks
+
+**Date:** 2026-12-09
+**Runtime:** PHP 8.2.12 under XAMPP Apache (`http://localhost/simak_api/api`), MariaDB 10.4.32, database `simak_db`; throwaway `user_id`-only session files for admin id 1 and leader id 296 (zone F), removed afterwards.
+**Scope:** verification only — no `.php`, `.sql`, seed, or protected-table change.
+
+### Files touched
+
+| File | Change |
+| ---- | ------ |
+| `docs/finance-simak/admin-leader/tasks.md` | 7.5–7.6 checked off with a batch note. |
+| `docs/finance-simak/admin-leader/implementation-log.md` | This entry; header status and progress board row 7 updated. |
+
+### What changed
+
+- **Probe set (29 requests).** 13 success calls: six Admin actions plus leader overview/zone summary, detail at `transactionLimit` 1, and four empty-result calls (`status: "unpaid"`, `page: 9`, and a no-match `search` on the organization list and history). 12 validation `400`s: `zone`, `batch`, `page`, `perPage`, `period`, organization `type`, jamaah `status`, history `status`, reversed date range, missing `userId`, `transactionLimit` 51, and a non-existent `userId` (99999). 4 `401`s: no session on `admin.php`, leader cookie on `admin.php`, admin cookie on `leader.php`, cross-zone `userId` on `leader.php`.
+- **Raw-text assertions.** Dumps were scanned as text (not only as decoded arrays) for quoted numerics, `""` on nullable keys, `corrected` as a status value, and every ISO string's offset. Envelope rules were checked per HTTP code, including a leak scan of `message` for `SELECT`/`INSERT`/`PDO`/`SQLSTATE`/`simak_db`/`Warning`/`Fatal`/`Stack trace`.
+- **500 path.** No 500 was induced (fault injection would require a code change), so the path was confirmed from `respondServerError()`: it writes the cause to `error_log` and answers through `respond(500, …)`, which attaches neither `data` nor `errors`.
+
+### Verification
+
+| Check | Expected | Actual |
+| ----- | -------- | ------ |
+| Quoted numerics on `200` | none for money, percentage, IDs, pagination | 0. Observed unquoted: `"totalPaid":37000000`, `"paidPercentage":63.8`, `"userId":43`, `"amount":12500000`, `"transactionCount":27`, `"page":9`, `"perPage":5`, `"totalPages":1` |
+| Nullable fields | `null`, never `""` | `batch`, `dueDate`, `lastPaymentAt`, `originalCurrency`, `originalAmount`, `exchangeRate`, `exchangeRateDate`, `recordedBy`, `relatedJamaah`, `notes` all `null`; 0 empty strings on those keys |
+| Empty lists | `items: []` | `status: "unpaid"` → `[]`/`total 0`/`totalPages 0`; no-match search → `[]`/`0` on organization and history; `page: 9` → `[]` with `totalPages 1` |
+| Timestamps | all end `+07:00` | 45 ISO strings, 0 deviations |
+| Date-only `occurredAt` | `T00:00:00+07:00` | not observable: 0 of 27 `organization_transactions` rows sit at `00:00:00`; the single formatter (`Y-m-d\TH:i:sP`) was checked in code |
+| `corrected` | never a Phase 1 status value | observed values: `posted`, `partial`, `paid`, `unpaid`, `pending`, `cancelled`; `"corrected"` appears once per history response only inside `filterOptions.statuses` (accepted enum) |
+| `400` envelope (12) | `status: "failed"`, Indonesian message, exactly one `errors` key, no `data` | all 12 match: `Parameter permintaan tidak valid.`, one field each (`zone`, `batch`, `page`, `perPage`, `period`, `type`, `status`, `startDate`, `userId` ×2, `transactionLimit`), `userId` 99999 → `"Jamaah tidak ditemukan."`, `data` absent |
+| `401` envelope (4) | `status` + `message` only | match; no `data`/`errors`; messages: session invalid, admin-only, leader-only, cross-zone |
+| `200` with `status: "failed"` | none | 0 |
+| Leak strings in `message` | none | 0 hits for SQL keywords, `PDO`, `SQLSTATE`, `simak_db`, warnings, fatals, stack traces |
+| `500` path | generic Indonesian message, no internals | static: `Terjadi kesalahan pada server. Silakan coba lagi.` emitted with no `data`/`errors`; cause goes to `error_log` only. 0 live 500s |
+| Temporary files | removed | response dumps, harness, checker, and both `sess_*` files deleted (one pre-existing `sess_*` from 2026-11-27 left untouched) |
+
+### Deviations and clarifications
+
+- **`"corrected"` in `filterOptions.statuses`.** The history action advertises `corrected` as an accepted `status` filter (contract §8 enum) even though Phase 1 never emits it as a row value. Read as "no `corrected` status value", 7.5 passes; if the task line is meant to forbid the enum token entirely, the filter option list would need to change — no code was touched in this phase.
+- **Date-only `occurredAt` unproven live.** The fixture set has no midnight `occurred_at` row and adding one is forbidden, so the claim rests on the formatter plus the uniform `+07:00` evidence.
+- **No live `500`.** Fault injection would require editing production code, so the 500 envelope was verified statically rather than by request.
+
+### State after this batch
+
+- `controllers/AdminLeaderFinanceController.php`, `api/admin.php`, `api/leader.php`, `api/user.php`, `api/auth.php`, `controllers/JamaahFinanceController.php`, `database/`, and every non-finance file are byte-identical to the Phase 6 end state. `simak_db` untouched.
+- Repo diff for this batch is limited to `tasks.md` and this log.
+
+### Open items
+
+1. Phase 7.7 — existing admin/leader action regression, `logs/api_request_*.log` coverage of all six actions, and `git status` cleanliness.
+2. Decision on the organization-list `summary` + `zone` inconsistency from the 7.3–7.4 entry.
+3. Phase 8.1–8.2 — Frontend API reference, SQL change list, acceptance checklist.
