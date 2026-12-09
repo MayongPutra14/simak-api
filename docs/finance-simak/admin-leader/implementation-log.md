@@ -2,7 +2,7 @@
 
 **Purpose:** chronological, technical record of the PHP backend work for the six shared read-only Admin & Leader finance actions. This file is the raw material for the later Frontend API reference, so every entry must keep exact field names, defaults, error messages, ordering rules, and verification evidence.
 
-**Status:** Phase 1 complete (additive table + deterministic seed applied locally), Phase 2 complete (shared controller foundation: envelope, session/scope guard, validators, serializers, status authority), Phase 3 complete (shared read model, including the unified ledger), Phase 6 complete (the six actions are mounted on both `api/admin.php` and `api/leader.php` with additive edits), and Phase 7 complete (7.1–7.7: static checks, SQL reconciliation, Admin/Leader HTTP matrices, payload integrity, error-envelope/leak checks, and regression). Phase 8 is pending.
+**Status:** Phase 1 complete (additive table + deterministic seed applied locally), Phase 2 complete (shared controller foundation: envelope, session/scope guard, validators, serializers, status authority), Phase 3 complete (shared read model, including the unified ledger), Phase 6 complete (the six actions are mounted on both `api/admin.php` and `api/leader.php` with additive edits), and Phase 7 complete (7.1–7.7: static checks, SQL reconciliation, Admin/Leader HTTP matrices, payload integrity, error-envelope/leak checks, and regression), plus a post-Phase 7 fix aligning the organization-list `summary` with the role scope (contract §9 rule 7). Phase 8 is pending.
 
 **Contract:** `docs/finance-simak/admin-leader/api-contract.md` (§1–§12)
 **Task plan:** `docs/finance-simak/admin-leader/tasks.md` (Phases 0–8)
@@ -1089,3 +1089,46 @@ Live checks ran through Apache with throwaway session files (`user_id` only, rol
 
 1. Decision on the organization-list `summary` + `zone` inconsistency from the 7.3–7.4 entry (no code change made).
 2. Phase 8.1–8.2 — Frontend API reference, the single `organization_transactions` SQL change list, and the acceptance checklist.
+
+---
+
+## Post-Phase 7 fix — `getOrganizationFinance` summary follows the role scope (contract §7.4 / §9 rule 7)
+
+**Date:** 2026-12-09
+**Runtime:** PHP 8.2.12 under XAMPP Apache (`http://localhost/simak_api/api`), MariaDB 10.4.32, database `simak_db`.
+**Scope:** one method in `controllers/AdminLeaderFinanceController.php`; no schema, seed, entrypoint, or protected-table change.
+
+### Files touched
+
+| File | Change |
+| ---- | ------ |
+| `controllers/AdminLeaderFinanceController.php` | `getOrganizationFinance()` now feeds `summary` a role-scoped copy of the resolved scope (`zone` forced to `all` for Admin); `filteredSummary` still receives the request scope + filters. Method docblock restated. |
+| `docs/finance-simak/admin-leader/implementation-log.md` | This note; header status updated. |
+
+### What changed
+
+- **Root cause.** Both summaries were built from the same `$scope`, and the Admin `zone` filter is folded into that scope by `buildScope()`. The unfiltered header therefore narrowed with the filter, contradicting contract §9 rule 7.
+- **Fix.** `$roleScope = $scope;` and, only when `capabilities.role === admin`, `$roleScope['zone'] = self::FILTER_ALL`. `$summary = fetchOrganizationSummary($roleScope, [])`; `$filteredSummary`, `items`, and `pagination` keep using `$scope` and `$filters`, so Admin `zone` still narrows them. Leader is untouched: the session zone is already the role scope.
+- **No other behaviour moved.** `filterOptions`, ordering, pagination, and the response envelope are byte-identical outside the summary query's zone binding.
+
+### Verification
+
+| Check | Expected | Actual |
+| ----- | -------- | ------ |
+| `php -l controllers/AdminLeaderFinanceController.php` | no syntax errors | `No syntax errors detected` |
+| Admin `zone: "B"` → `summary` | all-zone totals, `transactionCount 27` | `{"totalIncome":156000000,"totalExpense":67150000,"balance":88850000,"transactionCount":27}` |
+| Admin `zone: "B"` → `filteredSummary` | zone-B only, `transactionCount 4` | `{"totalIncome":26200000,"totalExpense":15650000,"balance":10550000,"transactionCount":4}`, `pagination.total 4` |
+| Admin defaults | both summaries equal at `27` | match |
+| Leader id 296 (zone F) | `summary` and `filteredSummary` both zone F | both `{"totalIncome":22300000,"totalExpense":9150000,"balance":13150000,"transactionCount":4}`; body `zone: "A"` ignored (`scope.zone "F"`) |
+| `CHECKSUM TABLE` on the 10 protected tables | unchanged | identical to the recorded baseline (`app_settings` 2010996451, `attendances` 402448775, `events` 1814920635, `keberangkatan` 2731923509, `landing_sections` 3603662873, `users` 4201796024, `payment_items` 2942867016, `user_payment_obligations` 3542475513, `payment_transactions` 140080092, `exchange_rates` 1730191838) |
+| `organization_transactions` | untouched | 27 rows, same data |
+| Temporary files | removed | probe dump and both `sess_*` files deleted |
+
+### State after this batch
+
+- The 7.3–7.4 open decision is resolved in favour of "Admin `zone` is a list filter, not the header scope": organization `summary` now stays at the Admin role scope like the jamaah list and history already did.
+- Repo diff is limited to `controllers/AdminLeaderFinanceController.php` and this log; `api/admin.php`, `api/leader.php`, `api/user.php`, `api/auth.php`, `controllers/JamaahFinanceController.php`, `database/`, and the protected tables are untouched.
+
+### Open items
+
+1. Phase 8.1–8.2 — Frontend API reference, SQL change list, acceptance checklist (all Phase 7 boxes remain `[x]`).

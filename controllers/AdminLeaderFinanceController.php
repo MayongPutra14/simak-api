@@ -351,10 +351,11 @@ class AdminLeaderFinanceController
   /**
    * Build the design 02 organization finance list (contract §7.4).
    *
-   * `summary` stays unfiltered inside the caller's zone scope; every filter
-   * narrows `filteredSummary`, `items`, and `pagination` only. Organization rows
-   * carry no kloter, so `batch` is stripped before the shared scope resolver and
-   * can never narrow or break this action.
+   * `summary` stays unfiltered inside the caller's role scope: all zones A–F for
+   * Admin, the locked session zone for Leader (contract §9 rule 7). Every filter,
+   * including the Admin `zone`, narrows `filteredSummary`, `items`, and
+   * `pagination` only. Organization rows carry no kloter, so `batch` is stripped
+   * before the shared scope resolver and can never narrow or break this action.
    */
   public function getOrganizationFinance($data)
   {
@@ -386,8 +387,15 @@ class AdminLeaderFinanceController
 
       $filters = ['search' => $search, 'type' => $type, 'period' => $period];
 
-      // 4. the header cards ignore the filters; the footer follows them
-      $summary = $this->fetchOrganizationSummary($scope, []);
+      // 4. the header cards ignore the filters and keep the role scope: an admin
+      //    zone filter narrows only the footer, items, and pagination
+      $roleScope = $scope;
+
+      if (($context['capabilities']['role'] ?? null) === self::ROLE_ADMIN) {
+        $roleScope['zone'] = self::FILTER_ALL;
+      }
+
+      $summary = $this->fetchOrganizationSummary($roleScope, []);
       $filteredSummary = $this->fetchOrganizationSummary($scope, $filters);
 
       // 5. pagination counts the matching rows, not the page size
