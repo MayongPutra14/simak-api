@@ -398,29 +398,33 @@ Exact Indonesian messages come from contract §8 verbatim; do not paraphrase.
 ## Phase 8 — Handoff and definition of done
 
 ### 8.1 Documentation and log distillation
-- [ ] Distill the `implementation-log.md` entries into a Frontend API reference for Admin & Leader (action → request fields → response fields → errors), reusing the contract examples.
-- [ ] Final response lists every SQL change (the single `organization_transactions` block in `database/migrations.sql` + `database/schema.sql`) so production can be updated safely.
-- [ ] Final response lists changed/created files and records decisions D1–D14 plus the fixture expectations.
+- [ ] Distill the `implementation-log.md` entries into a Frontend API reference for Admin & Leader (action → request fields → response fields → errors), reusing the contract examples. *(Deferred to Sub-phase 8.2.)*
+- [x] Final response lists every SQL change (the single `organization_transactions` block in `database/migrations.sql` + `database/schema.sql`) so production can be updated safely.
+- [x] Final response lists changed/created files and records decisions D1–D14 plus the fixture expectations.
+
+> **Batch 1 (2026-12-09):** 8.1 handoff audit closed, documentation only — no `.php`/`.sql`, seed, or protected-table change. The SQL change list and the file/decision/fixture inventory were re-derived from the Phase 1.3–1.7 entries rather than re-read from code, and are reported in the session's final response. `git status --porcelain --untracked-files=all` is clean. The Frontend API reference checkbox stays open by instruction; it is the only remaining Phase 8 item.
 
 ### 8.2 Acceptance checklist (mirrors contract §12)
-- [ ] Six actions are `POST` to `admin.php`/`leader.php`, JSON body, no query string, no `Authorization` header.
-- [ ] Missing/expired session or wrong entrypoint role → `401` with the exact Indonesian message.
-- [ ] Leader scope comes from the session; body `zone`/`batch` cannot widen it.
-- [ ] Leader without a zone → `401`; cross-zone `userId` → `401`.
-- [ ] Admin can filter `zone`/`batch`; leader sees only session-zone data.
-- [ ] Every `200` includes `capabilities` and `scope`.
-- [ ] `canManage` is `true` for Admin / `false` for Leader; `writeActionsEnabled` is `false`.
-- [ ] Money fields are JSON numbers, never formatted strings.
-- [ ] Timestamps are ISO-8601 `+07:00`; dates are `YYYY-MM-DD`.
-- [ ] `data` is never `null`; lists are `[]`; `totalPages` is `0` when empty.
-- [ ] `summary` ignores filters; `filteredSummary` follows filters.
-- [ ] Only `verified` transactions increase `paidAmount`/`totalPaid`/`totalJamaahPayment`.
-- [ ] `totalJamaahPayment` is never added to organization income/expense.
-- [ ] History `totalTransactions` counts any status; money totals count effective rows only.
-- [ ] `corrected` is derived and never stored.
-- [ ] `400` has exactly one `errors` key with the exact Indonesian message; `500` leaks nothing.
-- [ ] No `ALTER`/`CREATE` on the six legacy SIMAK tables; the four Jamaah finance tables keep their schema.
-- [ ] Exactly one new table exists: `organization_transactions`.
+- [x] Six actions are `POST` to `admin.php`/`leader.php`, JSON body, no query string, no `Authorization` header.
+- [x] Missing/expired session or wrong entrypoint role → `401` with the exact Indonesian message.
+- [x] Leader scope comes from the session; body `zone`/`batch` cannot widen it.
+- [x] Leader without a zone → `401`; cross-zone `userId` → `401`.
+- [x] Admin can filter `zone`/`batch`; leader sees only session-zone data.
+- [x] Every `200` includes `capabilities` and `scope`.
+- [x] `canManage` is `true` for Admin / `false` for Leader; `writeActionsEnabled` is `false`.
+- [x] Money fields are JSON numbers, never formatted strings.
+- [x] Timestamps are ISO-8601 `+07:00`; dates are `YYYY-MM-DD`.
+- [x] `data` is never `null`; lists are `[]`; `totalPages` is `0` when empty.
+- [x] `summary` ignores filters; `filteredSummary` follows filters.
+- [x] Only `verified` transactions increase `paidAmount`/`totalPaid`/`totalJamaahPayment`.
+- [x] `totalJamaahPayment` is never added to organization income/expense.
+- [x] History `totalTransactions` counts any status; money totals count effective rows only.
+- [x] `corrected` is derived and never stored.
+- [x] `400` has exactly one `errors` key with the exact Indonesian message; `500` leaks nothing.
+- [x] No `ALTER`/`CREATE` on the six legacy SIMAK tables; the four Jamaah finance tables keep their schema.
+- [x] Exactly one new table exists: `organization_transactions`.
+
+> **Batch 1 (2026-12-09):** all 18 acceptance items ticked against evidence already recorded in the log (Phase 6 wiring, 7.1–7.7, and the post-Phase 7 `summary` fix); no test was re-run in this batch. Two items rest on recorded qualifications: `corrected` is accepted only as a `filterOptions.statuses` enum value and never emitted as a row status (7.5 entry), and the `500` envelope is proven statically because no live `500` was induced (7.6 entry).
 
 ---
 

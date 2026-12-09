@@ -2,7 +2,7 @@
 
 **Purpose:** chronological, technical record of the PHP backend work for the six shared read-only Admin & Leader finance actions. This file is the raw material for the later Frontend API reference, so every entry must keep exact field names, defaults, error messages, ordering rules, and verification evidence.
 
-**Status:** Phase 1 complete (additive table + deterministic seed applied locally), Phase 2 complete (shared controller foundation: envelope, session/scope guard, validators, serializers, status authority), Phase 3 complete (shared read model, including the unified ledger), Phase 6 complete (the six actions are mounted on both `api/admin.php` and `api/leader.php` with additive edits), and Phase 7 complete (7.1–7.7: static checks, SQL reconciliation, Admin/Leader HTTP matrices, payload integrity, error-envelope/leak checks, and regression), plus a post-Phase 7 fix aligning the organization-list `summary` with the role scope (contract §9 rule 7). Phase 8 is pending.
+**Status:** Phase 1 complete (additive table + deterministic seed applied locally), Phase 2 complete (shared controller foundation: envelope, session/scope guard, validators, serializers, status authority), Phase 3 complete (shared read model, including the unified ledger), Phase 6 complete (the six actions are mounted on both `api/admin.php` and `api/leader.php` with additive edits), and Phase 7 complete (7.1–7.7: static checks, SQL reconciliation, Admin/Leader HTTP matrices, payload integrity, error-envelope/leak checks, and regression), plus a post-Phase 7 fix aligning the organization-list `summary` with the role scope (contract §9 rule 7), and Phase 8.1 complete (handoff audit and acceptance checklist; documents only). Remaining: the Frontend API reference, deferred to Sub-phase 8.2.
 
 **Contract:** `docs/finance-simak/admin-leader/api-contract.md` (§1–§12)
 **Task plan:** `docs/finance-simak/admin-leader/tasks.md` (Phases 0–8)
@@ -57,7 +57,7 @@
 | 5 — Endpoints B (organization, zone, history) | 5.1–5.3 | Complete: 5.1, 5.2, 5.3 implemented and CLI-verified for both roles |
 | 6 — Entrypoint wiring | 6.1–6.3 | Complete: 6.1, 6.2, 6.3 (additive `require_once` + six `case` blocks on both entrypoints, live HTTP smoke checks passed) |
 | 7 — Verification | 7.1–7.7 | Complete: 7.1–7.7 (static greps, SQL reconciliation, Admin/Leader HTTP matrices, payload integrity, error envelope/leaks, regression all clean) |
-| 8 — Handoff and acceptance | 8.1–8.2 | Not started |
+| 8 — Handoff and acceptance | 8.1–8.2 | 8.1 done (SQL/file/decision inventory + 18 acceptance boxes ticked from recorded evidence); 8.2 pending (Frontend API reference) |
 
 ---
 
@@ -1131,4 +1131,52 @@ Live checks ran through Apache with throwaway session files (`user_id` only, rol
 
 ### Open items
 
-1. Phase 8.1–8.2 — Frontend API reference, SQL change list, acceptance checklist (all Phase 7 boxes remain `[x]`).
+1. Phase 8.2 — the Frontend API reference only (all Phase 8 acceptance boxes and both other 8.1 boxes are `[x]`).
+
+---
+
+## Phase 8.1 — Handoff audit and definition-of-done distillation (documents only)
+
+**Date:** 2026-12-09
+**Runtime:** not applicable (no request, no DB query, no PHP execution in this batch)
+**Scope:** `docs/finance-simak/admin-leader/` only — no `.php`, `.sql`, seed, seed re-run, entrypoint, or protected-table change. The Frontend API reference file is deliberately not created (Sub-phase 8.2).
+
+### Files touched
+
+| File | Change |
+| ---- | ------ |
+| `docs/finance-simak/admin-leader/tasks.md` | Phase 8.1: SQL-change and file/decision boxes checked, API-reference box left open with "(Deferred to Sub-phase 8.2)"; all 18 boxes in 8.2 checked; one batch note per sub-phase. |
+| `docs/finance-simak/admin-leader/implementation-log.md` | This entry; header status and progress board row 8 updated. |
+
+### What changed
+
+- **Distillation inputs, not outputs.** Evidence was consolidated from the existing entries only: Phase 1.3–1.7 (single additive DDL + seed expectations), Phase 2.1–2.5 (envelope, scope, validators, serializers, status authority), Phases 3–5 (six actions), Phase 6.1–6.3 (wiring), 7.1–7.7 (static, SQL reconciliation, both HTTP matrices, payload integrity, error envelope, regression), and the post-Phase 7 `getOrganizationFinance()` `summary` fix.
+- **SQL change inventory (1 statement class, 2 files).** Only `CREATE TABLE organization_transactions` was added — `id INT(11) UNSIGNED` PK/`AUTO_INCREMENT`, unique `reference_no`, secondary keys, `zone` `A`–`F`, `type` income/expense, `amount_idr BIGINT UNSIGNED`, status enum, signed `related_user_id`/`recorded_by` `INT(11) NULL` FKs to `users.id` with `ON DELETE SET NULL` (D1). Mirrored verbatim into `database/schema.sql`; appended with a `2026-12-07` comment to `database/migrations.sql`. Zero `ALTER`/`DROP`/`CREATE` on the six legacy tables and the four Jamaah finance tables.
+- **File inventory.** Created: `controllers/AdminLeaderFinanceController.php`, `database/seeds/finance_organization.sql`, this feature's docs. Modified: `api/admin.php` and `api/leader.php` (additive only: 30 added / 0 removed lines each), `database/migrations.sql`, `database/schema.sql`. Left byte-identical: `api/user.php`, `api/auth.php`, `controllers/{User,Admin,Leader,JamaahFinance}Controller.php`, `controllers/ExchangeRateService.php`.
+- **Decision record.** D1–D14 as frozen in `tasks.md` §0.1, with three deviations from the draft contract called out explicitly: D1 signed FKs to `users.id`, D3 leader `batch: "all"` + `batchLocked: false`, and the post-Phase 7 resolution of the `summary`/`zone` question (Admin `zone` is a list filter, never the header scope).
+- **Fixture expectations (as recorded in 7.1–7.2).** 27 `organization_transactions` rows: 24 `posted` (`223150000` = income `156000000` − expense `67150000`), 2 `pending` (`7500000`), 1 `void` (`3100000`); jamaah side 5 obligations (`58000000`) and 8 `payment_transactions` (4 verified `37000000`). Per-zone posted balance A `21850000`, B `10550000`, C `15200000`, D `15700000`, E `12400000`, F `13150000`; 6-month WIB matrix `2026-07`–`2026-12` = `0/0/0`, `17200000/6300000/4`, `0/0/0`, `18600000/7700000/4`, `0/0/0`, `12200000/4100000/4`.
+- **Acceptance checklist.** All 18 §12 items ticked against recorded evidence only; no build, lint, formatter, or HTTP harness was run in this batch.
+
+### Verification
+
+| Check | Expected | Actual |
+| ----- | -------- | ------ |
+| Phase 8.1 boxes | 2 checked, API-reference box open | 2 `[x]` + 1 `[ ]` marked deferred to 8.2 |
+| Phase 8.2 boxes | 18 checked | 18 `[x]` |
+| `git status --porcelain --untracked-files=all` | only the two tracking docs | clean before the edit; after the edit only `tasks.md` + this log are modified, 0 untracked |
+| `.php` / `.sql` / seed writes | 0 | 0 (no write of any kind outside `docs/`) |
+| Frontend API reference file | must not exist yet | not created |
+
+### Deviations and clarifications
+
+- **Two acceptance items rest on recorded qualifications, not new probes.** `corrected` is advertised only as an accepted `filterOptions.statuses` enum value and is never emitted as a row status (7.5 entry); the `500` envelope is proven statically because inducing a live `500` would require a production-code edit (7.6 entry).
+- **Two acceptance items rest on the seed's current state.** "Exactly one new table" and "no `ALTER` on protected tables" are supported by the Phase 1.5/1.7 checks, the Phase 6 `CHECKSUM TABLE` comparison, and the post-Phase 7 `CHECKSUM TABLE` rerun — not by a fresh schema dump in this batch.
+
+### State after this batch
+
+- Phase 8.1 complete; Phase 8.2 (Frontend API reference) is the only open Phase 8 item.
+- `controllers/AdminLeaderFinanceController.php`, `api/admin.php`, `api/leader.php`, `api/user.php`, `api/auth.php`, `controllers/JamaahFinanceController.php`, `database/`, and every non-finance file are unchanged by this batch; `simak_db` untouched (27 `organization_transactions`, 5 obligations, 8 `payment_transactions`).
+
+### Open items
+
+1. Phase 8.2 — create the Frontend API reference for Admin & Leader (action → request fields → response fields → errors) from this log plus the contract examples.
