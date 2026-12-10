@@ -34,6 +34,7 @@ require_once __DIR__ . '/auth.php';
 // LOAD DATABASE CONNECTION & CONTROLLER
 require_once __DIR__ . '/koneksi.php';
 require_once __DIR__ . '/../controllers/AdminController.php';
+require_once __DIR__ . '/../controllers/AdminLeaderFinanceController.php';
 
 // VALIDATE DATABASE CONNECTION
 if (!isset($conn)) {
@@ -47,6 +48,9 @@ if (!isset($conn)) {
 
 // INITIALIZE CONTROLLER
 $adminController = new AdminController($conn);
+
+// initialize the shared finance controller (same connection, read-only actions)
+$adminLeaderFinanceController = new AdminLeaderFinanceController($conn);
 
 // READ REQUEST PAYLOAD (JSON & FORM-DATA)
 $json = file_get_contents('php://input');
@@ -144,6 +148,32 @@ switch ($action) {
 
   case 'update_landing_section':
     $adminController->updateSectionContent($requestData);
+    break;
+
+  // FINANCE (SHARED ADMIN & LEADER READ-ONLY SCOPE)
+  // the six actions below resolve identity, role, and zone from the session
+  case 'get_finance_overview':
+    $adminLeaderFinanceController->getFinanceOverview($requestData);
+    break;
+
+  case 'get_organization_finance':
+    $adminLeaderFinanceController->getOrganizationFinance($requestData);
+    break;
+
+  case 'get_jamaah_payment_summary':
+    $adminLeaderFinanceController->getJamaahPaymentSummary($requestData);
+    break;
+
+  case 'get_jamaah_payment_detail':
+    $adminLeaderFinanceController->getJamaahPaymentDetail($requestData);
+    break;
+
+  case 'get_zone_finance_summary':
+    $adminLeaderFinanceController->getZoneFinanceSummary($requestData);
+    break;
+
+  case 'get_finance_transaction_history':
+    $adminLeaderFinanceController->getFinanceTransactionHistory($requestData);
     break;
 
   default:

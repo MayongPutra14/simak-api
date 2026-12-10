@@ -125,3 +125,58 @@ ALTER TABLE `payment_transactions`
 
 ALTER TABLE `exchange_rates`
   MODIFY `id` int(11) unsigned NOT NULL AUTO_INCREMENT;
+
+-- ========================================================
+-- SIMAK — Admin & Leader Finance (shared read scope) schema
+-- Date: 2026-12-07
+--
+-- Additive migration only:
+--   * Creates 1 new table: organization_transactions.
+--   * Does NOT alter, drop, or recreate any existing table, including the
+--     6 legacy tables and the 4 Jamaah finance tables.
+--
+-- Reference: docs/finance-simak/admin-leader/api-contract.md §10.2
+--            docs/finance-simak/admin-leader/tasks.md Phase 1 (D1 approved)
+--
+-- Type notes:
+--   * amount_idr is BIGINT UNSIGNED (never FLOAT/DOUBLE).
+--   * related_user_id / recorded_by are signed INT(11) so they can
+--     reference the existing `users`.`id` int(11) column.
+--   * status has no 'corrected' value; corrections arrive in Phase 2.
+-- ========================================================
+
+-- --------------------------------------------------------
+-- Table structure for table `organization_transactions`
+-- --------------------------------------------------------
+
+CREATE TABLE `organization_transactions` (
+  `id` int(11) unsigned NOT NULL,
+  `reference_no` varchar(30) NOT NULL,
+  `zone` char(1) NOT NULL,
+  `type` enum('income','expense') NOT NULL,
+  `amount_idr` bigint(20) unsigned NOT NULL,
+  `description` varchar(255) NOT NULL,
+  `party_name` varchar(150) DEFAULT NULL,
+  `related_user_id` int(11) DEFAULT NULL,
+  `occurred_at` datetime NOT NULL,
+  `status` enum('posted','pending','void') NOT NULL DEFAULT 'posted',
+  `notes` varchar(255) DEFAULT NULL,
+  `recorded_by` int(11) DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_org_reference` (`reference_no`),
+  KEY `idx_zone_date` (`zone`,`occurred_at`),
+  KEY `idx_type_status` (`type`,`status`),
+  KEY `fk_org_user` (`related_user_id`),
+  KEY `fk_org_actor` (`recorded_by`),
+  CONSTRAINT `fk_org_user` FOREIGN KEY (`related_user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_org_actor` FOREIGN KEY (`recorded_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- --------------------------------------------------------
+-- AUTO_INCREMENT for the new table
+-- --------------------------------------------------------
+
+ALTER TABLE `organization_transactions`
+  MODIFY `id` int(11) unsigned NOT NULL AUTO_INCREMENT;
