@@ -2,7 +2,7 @@
 
 **Purpose:** chronological, technical record of the PHP backend work for the fourteen Phase 2 finance actions: five admin-only actions, eight role-scoped mutations shared with Leader, and one shared audit-log read. This file is the raw material for the Frontend API reference, so every entry must keep exact action names, request fields, defaults, response keys, ordering rules, Indonesian error copy, audit snapshot keys, and verification evidence.
 
-**Status:** Phase 0 initialized (documents only, 2026-12-10). No application code, no DDL, no database connection, no `database/migrations.sql` / `database/schema.sql` edit. Phase 1.2 (`finance_audit_logs` DDL) is an open, hard approval gate; Phases 1.3–10 are not started.
+**Status:** Phase 1 complete (2026-12-10). `finance_audit_logs` was approved, appended to `database/migrations.sql`, mirrored into `database/schema.sql`, applied to the local `simak_db`, and verified additive: all 11 protected tables keep their exact baseline checksums, 12 tables / 10 FKs, 0 audit rows. No `.php` file changed. Phases 2–10 are not started.
 
 **Contract:** `docs/finance-simak/admin_only/api-contract.md` (§1–§16)
 **Task plan:** `docs/finance-simak/admin_only/tasks.md` (Phases 0–10)
@@ -55,8 +55,8 @@
 
 | Phase | Sub-phases | Status |
 | ----- | ---------- | ------ |
-| 0 — Pre-flight and decision lock | 0.1–0.2 | Initialized: this entry records the document scope only; baseline capture starts in 0.1 |
-| 1 — Database audit and DDL confirmation | 1.1–1.6 | Not started. **1.2 approval pending** — no DDL, no `database/` edit |
+| 0 — Pre-flight and decision lock | 0.1–0.2 | 0.1 complete (baseline frozen 2026-12-10, pre-DDL). 0.2 partially locked: D1 confirmed by the DDL approval; D2–D16 remain to be re-confirmed before Phase 2 code |
+| 1 — Database audit and DDL confirmation | 1.1–1.6 | **Complete 2026-12-10.** 1.2 approved, DDL appended/applied, 11 protected checksums unchanged |
 | 2 — Controller foundation and atomic audit helper | 2.1–2.6 | Not started |
 | 3 — Admin-only payment item endpoints | 3.1–3.5 | Not started |
 | 4 — Admin-only Holy Land payment report | 4.1–4.3 | Not started |
@@ -156,45 +156,57 @@ Measured in **Phase 0.1**, before any write. Fill the "Measured" column from the
 
 ### 11 protected tables
 
-- [ ] `app_settings` — prior reference `2010996451`
-- [ ] `attendances` — prior reference `402448775`
-- [ ] `events` — prior reference `1814920635`
-- [ ] `keberangkatan` — prior reference `2731923509`
-- [ ] `landing_sections` — prior reference `3603662873`
-- [ ] `users` — prior reference `4201796024`
-- [ ] `payment_items` — prior reference `2942867016`
-- [ ] `user_payment_obligations` — prior reference `3542475513`
-- [ ] `payment_transactions` — prior reference `140080092`
-- [ ] `exchange_rates` — prior reference drifted to `1730191838` between Phase 1 and the Phase 6 wiring; **re-measure, do not reuse**
-- [ ] `organization_transactions` — 27 seeded rows in the `admin-leader` fixture; no checksum recorded, so **measure it now**
+- [x] `app_settings` — prior reference `2010996451`
+- [x] `attendances` — prior reference `402448775`
+- [x] `events` — prior reference `1814920635`
+- [x] `keberangkatan` — prior reference `2731923509`
+- [x] `landing_sections` — prior reference `3603662873`
+- [x] `users` — prior reference `4201796024`
+- [x] `payment_items` — prior reference `2942867016`
+- [x] `user_payment_obligations` — prior reference `3542475513`
+- [x] `payment_transactions` — prior reference `140080092`
+- [x] `exchange_rates` — prior reference drifted to `1730191838` between Phase 1 and the Phase 6 wiring; **re-measure, do not reuse**
+- [x] `organization_transactions` — 27 seeded rows in the `admin-leader` fixture; no checksum recorded, so **measure it now**
 
 | Table | Measured (0.1) | Row count | AUTO_INCREMENT | Expected at 9.6 |
 | ----- | -------------- | --------- | -------------- | --------------- |
-| `app_settings` | — | — | n/a | unchanged |
-| `attendances` | — | — | — | unchanged |
-| `events` | — | — | — | unchanged |
-| `keberangkatan` | — | — | — | unchanged |
-| `landing_sections` | — | — | — | unchanged |
-| `users` | — | — | — | unchanged (no row, no zone, no role change) |
-| `payment_items` | — | — | — | changed only by item create/update/active |
-| `user_payment_obligations` | — | — | — | changed only by bulk assignment and override |
-| `payment_transactions` | — | — | — | changed only by record/update/verify/reject |
-| `exchange_rates` | — | — | — | unchanged by Phase 2 code (service writes only on refresh) |
-| `organization_transactions` | — | — | — | changed only by record/update/void |
+| `app_settings` | `2010996451` | 1 | n/a | unchanged |
+| `attendances` | `402448775` | 1 | 48 | unchanged |
+| `events` | `1814920635` | 14 | 29 | unchanged |
+| `keberangkatan` | `2731923509` | 179 | 206 | unchanged |
+| `landing_sections` | `3603662873` | 7 | 12 | unchanged |
+| `users` | `4201796024` | 180 | 308 | unchanged (no row, no zone, no role change) |
+| `payment_items` | `2942867016` | 5 | 11 | changed only by item create/update/active |
+| `user_payment_obligations` | `3542475513` | 5 | 21 | changed only by bulk assignment and override |
+| `payment_transactions` | `140080092` | 8 | 33 | changed only by record/update/verify/reject |
+| `exchange_rates` | `4050221879` | 3 | 18 | unchanged by Phase 2 code (service writes only on refresh) |
+| `organization_transactions` | `1101286274` | 27 | 82 | changed only by record/update/void |
+
+> Measured 2026-12-10 immediately before the `finance_audit_logs` DDL. `information_schema.table_rows` is an estimate for InnoDB, so the row counts above are `COUNT(*)`. Row counts and `AUTO_INCREMENT` are recorded for attribution at Phase 9.6, not as a checksum input: `CHECKSUM TABLE` ignores `AUTO_INCREMENT`.
 
 ### Additive table and structural counts
 
-- [ ] `finance_audit_logs` absent in `simak_db`, `database/migrations.sql`, and `database/schema.sql` before Phase 1.3.
-- [ ] `SHOW TABLES` = 11 before approval, 12 after Phase 1.5.
-- [ ] Foreign keys = 10 before and after (the audit table adds none).
-- [ ] Row counts and `AUTO_INCREMENT` for the five finance tables recorded, so Phase 9 can attribute every delta.
+- [x] `finance_audit_logs` absent in `simak_db`, `database/migrations.sql`, and `database/schema.sql` before Phase 1.3.
+- [x] `SHOW TABLES` = 11 before approval, 12 after Phase 1.5.
+- [x] Foreign keys = 10 before and after (the audit table adds none).
+- [x] Row counts and `AUTO_INCREMENT` for the five finance tables recorded, so Phase 9 can attribute every delta.
 
 ### Toolchain and actor map
 
-- [ ] PHP version and `php -l` baseline (expected PHP 8.2.12).
-- [ ] MariaDB server version (expected 10.4.32) and how it renders `JSON`.
-- [ ] Actor map: `SELECT id, nama_lengkap, role, zona FROM users WHERE role IN ('admin','leader')` — expected admin id `1`, leader id `296` zone `F` locally. Record the real values.
-- [ ] `SELECT COUNT(*) FROM users WHERE role = 'user'` — the `create_payment_item` assignment target size (expected 178 locally).
+- [x] PHP version and `php -l` baseline (expected PHP 8.2.12).
+- [x] MariaDB server version (expected 10.4.32) and how it renders `JSON`.
+- [x] Actor map: `SELECT id, nama_lengkap, role, zona FROM users WHERE role IN ('admin','leader')` — expected admin id `1`, leader id `296` zone `F` locally. Record the real values.
+- [x] `SELECT COUNT(*) FROM users WHERE role = 'user'` — the `create_payment_item` assignment target size (expected 178 locally).
+
+| Item | Measured |
+| ---- | -------- |
+| PHP | `8.2.12` (ZTS, built Oct 24 2023) |
+| MariaDB server | `10.4.32-MariaDB`, started from `C:\xampp\mysql\bin\mysqld --defaults-file=my.ini --standalone` |
+| `@@GLOBAL.sql_mode` | `NO_ZERO_IN_DATE,NO_ZERO_DATE,NO_ENGINE_SUBSTITUTION` (**not** strict; see Phase 1 entry) |
+| `JSON` rendering | `longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin` + `CHECK (json_valid(...))` |
+| Actor map | `1 / Admin / admin / NULL` and `296 / Anita Wayna / leader / F` |
+| `users WHERE role = 'user'` | `178` |
+| Pre-DDL `git status` | clean working tree (only the two `database/` files are dirty after this batch) |
 
 ### Protected-file freeze checklist (run `git diff --quiet -- <file>` after every batch)
 
@@ -211,7 +223,7 @@ Measured in **Phase 0.1**, before any write. Fill the "Measured" column from the
 
 ---
 
-## DDL gate (Phase 1.2) — open approval
+## DDL gate (Phase 1.2) — APPROVED 2026-12-10
 
 `finance_audit_logs` is the **only** proposed additive object in Phase 2. Nothing in Phase 1.3–1.6 may run until the user explicitly approves the contract §14.2 statement.
 
@@ -227,7 +239,11 @@ Present at the checkpoint, and record the answers here:
 | Rollback | Dropping the table is the only unwind and needs the same explicit approval |
 | Approval | Date + wording recorded here before `1.3` starts |
 
-Approval record: **pending**. No table exists, no migration block is written, and `database/schema.sql` is unchanged.
+Approval record (verbatim, 2026-12-10):
+
+> "Approved. The DDL, rationale, blast radius, and rollback plan for `finance_audit_logs` are confirmed. Please proceed with completing Phase 1 (DDL gate approval, appending `finance_audit_logs` to `database/migrations.sql`, mirroring it into `database/schema.sql`, applying it to local `simak_db`, and verifying table structure + `CHECKSUM TABLE` isolation on all 11 protected tables) from `@docs/finance-simak/admin-only/tasks.md`."
+
+The same message restated the hard constraint used throughout this batch: zero `ALTER`/`DROP`/column changes on the six legacy tables or the five existing finance tables. `1.3`–`1.6` ran under that approval only; no other DDL was proposed or executed.
 
 ---
 
@@ -297,3 +313,123 @@ Approval record: **pending**. No table exists, no migration block is written, an
 2. Phase 0.2 — confirm D1–D16 and the §0.G traceability map with the requester.
 3. Phase 1.1 — read-only schema audit (table count, FK count, MariaDB `JSON` behaviour, index-name collisions).
 4. Phase 1.2 — present the `finance_audit_logs` DDL, rationale, blast radius, and rollback plan, then **wait for explicit approval** before writing any SQL.
+
+---
+
+## Phase 0.1 + 1.1–1.6 — Baseline, schema audit, approved DDL, and additive proof
+
+**Date:** 2026-12-10
+**Runtime:** PHP `8.2.12` (ZTS, CLI checks only), MariaDB `10.4.32-MariaDB` on `localhost:3306`, database `simak_db`. MySQL/MariaDB was not running at session start and was started with `C:\xampp\mysql\bin\mysqld --defaults-file=C:\xampp\mysql\bin\my.ini --standalone`.
+**Scope:** `database/migrations.sql`, `database/schema.sql`, `docs/finance-simak/admin_only/tasks.md`, this log. **No `.php` file touched. No change to any existing table.**
+
+### Files touched
+
+| File | Change |
+| ---- | ------ |
+| `database/migrations.sql` | `+45 / -0`: appended the `2026-12-10` banner and one `CREATE TABLE \`finance_audit_logs\`` statement |
+| `database/schema.sql` | `+37 / -0`: added the `finance_audit_logs` table block after `exchange_rates`, plus its index block and `AUTO_INCREMENT` block |
+| `docs/finance-simak/admin_only/tasks.md` | Phase 0.1 and 1.1–1.6 checked off; batch notes added |
+| `docs/finance-simak/admin_only/implementation-log.md` | Baseline tables filled, DDL gate marked approved, this entry |
+
+### What changed
+
+- **0.1 baseline frozen before any DDL.** Recorded in the "Baseline: table checksum checklist" section above: 11 protected tables, their `CHECKSUM TABLE` values, exact `COUNT(*)`, `AUTO_INCREMENT`, the actor map (`admin` 1, `leader` 296 zone `F`), `178` `role = 'user'` rows, PHP `8.2.12`, MariaDB `10.4.32-MariaDB`. `exchange_rates` measured `4050221879` (the earlier narrative reference `1730191838` is stale and is not used); `organization_transactions` measured `1101286274` for the first time.
+- **1.1 read-only audit.** `SHOW TABLES` = 11 and `information_schema` = 11 base tables, `finance_audit_logs` absent; 10 foreign keys. Only 5 of the 11 protected tables have no FK involvement at all — the stated 10 FKs are exactly the existing ones (`attendances` 2, `keberangkatan` 1, `organization_transactions` 2, `payment_transactions` 3, `user_payment_obligations` 2). No `ALTER` was needed on any of them.
+- Id-width facts: `users.id` is `int(11)` **signed**; `payment_items.id`, `user_payment_obligations.id`, `payment_transactions.id`, `organization_transactions.id` are `int(11) unsigned`. `entity_id BIGINT UNSIGNED` and `actor_id INT UNSIGNED` therefore hold every id without a FK.
+- No index-name collision: no object in `simak_db` used `idx_zone_created`, `idx_entity`, `idx_actor`, or `idx_action_created` (pre-check returned zero rows; post-check shows each name exactly once, on the new table).
+- `JSON` on this server is `longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin` with `CHECK (json_valid(...))`. A throwaway probe database (`simak_json_probe`, created and dropped in the same step) proved round-trip fidelity: `150000` returns as a JSON number, `true` as a boolean, `null` as JSON null, and a SQL `NULL` stays `NULL` (`JSON_TYPE(before_values) = NULL`).
+- **1.2 approval recorded verbatim** in the DDL gate section. DDL frozen to contract §14.2; no other statement proposed, no `changed_keys`, no `updated_at`, no FK.
+- **1.3 migration block.** New date-stamped banner referencing `api-contract.md` §14.2 and naming the approval; one `CREATE TABLE`, `id bigint(20) unsigned NOT NULL AUTO_INCREMENT`, `actor_id int(10) unsigned NOT NULL` (no FK), `entity_id bigint(20) unsigned NOT NULL`, `PRIMARY KEY (id)`, the four secondary keys, `ENGINE=InnoDB`, `utf8mb4_general_ci`. `JSON` columns are written in the server-normalized form (`longtext ... CHECK (json_valid(...))`) so the file matches both the approved semantics and what phpMyAdmin dumps.
+- **1.4 canonical dump.** The same table is mirrored into `database/schema.sql` in dump style with `id bigint(20) unsigned NOT NULL` and the `AUTO_INCREMENT` applied in the separate section, placed alphabetically after `exchange_rates` in all three sections (table, indexes, `AUTO_INCREMENT`). No constraints entry, because there is no FK. No existing block was edited.
+- **1.5 applied and verified.** The `CREATE TABLE` was extracted verbatim from `database/migrations.sql` (not retyped) and applied to `simak_db`; `SHOW CREATE TABLE` matches point for point. `database/schema.sql` re-imported into a fresh `simak_schema_verify` with no error and produced 12 tables / 10 FKs; the scratch database was then dropped and confirmed absent.
+- **1.6 additive proof.** All 11 protected tables returned byte-identical checksums before and after. `git diff --numstat database/` = `45 0 migrations.sql` and `37 0 schema.sql`: additions only. `finance_audit_logs` has 0 rows and `AUTO_INCREMENT = 1`; Phase 1 wrote no audit row.
+
+### Contract checks
+
+| Rule | Expected | Actual |
+| ---- | -------- | ------ |
+| Sole additive object | `finance_audit_logs` only | Confirmed: 12th table, no other object created |
+| Existing 11 tables | No `ALTER`/`DROP`/column/index change | Confirmed: all checksums identical, no protected statement in the diff |
+| Foreign keys | 10 before, 10 after | Confirmed (10 → 10) |
+| `actor_id` | `INT UNSIGNED NOT NULL`, no FK | `int(10) unsigned NOT NULL`, no constraint |
+| `entity_id` | `BIGINT UNSIGNED NOT NULL` | `bigint(20) unsigned NOT NULL` |
+| `zone` | `CHAR(1) NULL`, `NULL` = Global | `char(1) DEFAULT NULL`; `NULL` insert accepted |
+| `before_values` | JSON `NULL` only on create | `longtext ... DEFAULT NULL` + `json_valid` check; `NULL` accepted |
+| `after_values` | JSON `NOT NULL` | `longtext ... NOT NULL` + `json_valid` check; `NULL` rejected with `1048` |
+| `created_at` | `DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP`, no `updated_at` | `datetime DEFAULT current_timestamp()`; no `updated_at` column |
+| Secondary keys | 4, exact names and columns | `idx_zone_created(zone,created_at)`, `idx_entity(entity_type,entity_id)`, `idx_actor(actor_id)`, `idx_action_created(action_type,created_at)` |
+| `changed_keys` | Not stored | Column absent |
+| Retention | Append-only, no delete endpoint | No code written in Phase 1 |
+
+### Verification
+
+**1.1 facts**
+
+| Check | Expected | Actual |
+| ----- | -------- | ------ |
+| Base tables in `simak_db` (pre-DDL) | 11 | 11 |
+| `finance_audit_logs` present (pre-DDL) | no | no rows from `information_schema.tables` |
+| Foreign keys | 10 | 10 |
+| `idx_zone_created` / `idx_entity` / `idx_actor` / `idx_action_created` collisions | none | none (pre-check empty result) |
+| JSON support | object + null round-trip | `OBJECT` / `NULL` / number `150000` / boolean `true` verified |
+
+**1.5 structure**
+
+| Check | Expected | Actual |
+| ----- | -------- | ------ |
+| Tables after DDL | 12 | 12 |
+| Foreign keys after DDL | 10 | 10 |
+| `id` | `bigint unsigned`, auto_increment | `bigint(20) unsigned`, `auto_increment` |
+| `action_type` members | 9 values | `create, update, correct, manual_override, deactivate, reactivate, verify, reject, void` |
+| `entity_type` members | 4 values | `payment_item, jamaah_payment, jamaah_obligation, organization_transaction` |
+| `actor_role` members | `admin`, `leader` | same |
+| Large `entity_id` | accepted | `18446744073709551615` inserted and read back unchanged (probe row in the scratch clone) |
+| Invalid `after_values` JSON | rejected | `ERROR 4025 ... CONSTRAINT \`after_values\` failed` |
+| `NULL` `after_values` | rejected | `ERROR 1048` |
+| Unknown enum value under strict mode | rejected | `ERROR 1265 Data truncated for column 'action_type' / 'entity_type' / 'actor_role'` |
+| `zone` longer than 1 char under strict mode | rejected | `ERROR 1406 Data too long for column 'zone'` |
+| Scratch import `simak_schema_verify` | 12 tables / 10 FKs / 0 errors | 12 / 10 / no error, no warnings |
+| Scratch database dropped | absent | `information_schema.schemata` count 0 |
+
+**Environment caveat (must not be forgotten in Phase 2/9):** the local server runs `sql_mode = NO_ZERO_IN_DATE,NO_ZERO_DATE,NO_ENGINE_SUBSTITUTION` — **not** strict. Under that mode MariaDB silently truncates an unknown `ENUM` value to `''` and `zone = 'FG'` to `'F'` with only a warning, so the enum/`CHAR(1)` guards were re-proved under `SET SESSION sql_mode='STRICT_ALL_TABLES'` and rejected as shown above. Phase 2 code must therefore validate enum/zone values in PHP (as the contract already requires) rather than rely on the local server to enforce them. The server configuration was **not** changed.
+
+Behavioural insert tests were run on the imported clone `simak_schema_verify`, not on the live table, so `simak_db.finance_audit_logs` stayed at 0 rows / `AUTO_INCREMENT = 1`.
+
+**1.6 checksum isolation (before 0.1 → after 1.6)**
+
+| Table | Before | After | Row count | Verdict |
+| ----- | ------ | ----- | --------- | ------- |
+| `app_settings` | `2010996451` | `2010996451` | 1 | identical |
+| `attendances` | `402448775` | `402448775` | 1 | identical |
+| `events` | `1814920635` | `1814920635` | 14 | identical |
+| `keberangkatan` | `2731923509` | `2731923509` | 179 | identical |
+| `landing_sections` | `3603662873` | `3603662873` | 7 | identical |
+| `users` | `4201796024` | `4201796024` | 180 | identical |
+| `payment_items` | `2942867016` | `2942867016` | 5 | identical |
+| `user_payment_obligations` | `3542475513` | `3542475513` | 5 | identical |
+| `payment_transactions` | `140080092` | `140080092` | 8 | identical |
+| `exchange_rates` | `4050221879` | `4050221879` | 3 | identical |
+| `organization_transactions` | `1101286274` | `1101286274` | 27 | identical |
+
+**1.6 diffstat**
+
+| File | Added | Deleted | Protected statement in diff |
+| ---- | ----- | ------- | -------------------------- |
+| `database/migrations.sql` | 45 | 0 | none |
+| `database/schema.sql` | 37 | 0 | none |
+| every other tracked file | 0 | 0 | n/a |
+
+### State after this batch
+
+- `simak_db` has 12 tables and 10 FKs. `finance_audit_logs` exists with 0 rows and `AUTO_INCREMENT = 1`.
+- All 11 protected tables are structurally and byte-identical to the pre-DDL baseline (checksums and `COUNT(*)` unchanged, `AUTO_INCREMENT` unchanged).
+- `database/schema.sql` and `database/migrations.sql` contain the same table definition; `schema.sql` re-imports cleanly as 12 tables / 10 FKs.
+- `api/admin.php`, `api/leader.php`, every controller, and every protected file are untouched (`git status` shows only the two `database/` files and the two docs).
+- No audit row was produced: Phase 1 performs no mutation.
+
+### Open items
+
+1. Phase 0.2 — re-confirm D2–D16 with the requester before Phase 2 code; D1 (audit table gate) is settled by this approval.
+2. Phase 2.1 — Phase 2 `capabilities`, the admin-only `401` guard, and the `scope` regression check on the six Phase 1 read actions.
+3. Phase 2.2–2.3 — `beginMutation()`/`commitMutation()`/`rollbackMutation()` and the single `insertFinanceAuditLog()` writer; the first audit row is written only there.
+4. Production rollout still needs the `finance_audit_logs` block from `database/migrations.sql` applied by hand under the same approval; no `.php` deployment is implied by this batch.

@@ -89,6 +89,27 @@ CREATE TABLE `exchange_rates` (
 -- --------------------------------------------------------
 
 --
+-- Table structure for table `finance_audit_logs`
+--
+
+CREATE TABLE `finance_audit_logs` (
+  `id` bigint(20) unsigned NOT NULL,
+  `actor_id` int(10) unsigned NOT NULL,
+  `actor_role` enum('admin','leader') NOT NULL,
+  `action_type` enum('create','update','correct','manual_override','deactivate','reactivate','verify','reject','void') NOT NULL,
+  `entity_type` enum('payment_item','jamaah_payment','jamaah_obligation','organization_transaction') NOT NULL,
+  `entity_id` bigint(20) unsigned NOT NULL,
+  `reference_no` varchar(40) DEFAULT NULL,
+  `zone` char(1) DEFAULT NULL,
+  `before_values` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`before_values`)),
+  `after_values` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL CHECK (json_valid(`after_values`)),
+  `note` varchar(255) DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp()
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- --------------------------------------------------------
+
+--
 -- Table structure for table `keberangkatan`
 --
 
@@ -310,6 +331,16 @@ ALTER TABLE `exchange_rates`
   ADD UNIQUE KEY `uq_pair_date` (`base_currency`,`quote_currency`,`rate_date`);
 
 --
+-- Indexes for table `finance_audit_logs`
+--
+ALTER TABLE `finance_audit_logs`
+  ADD PRIMARY KEY (`id`),
+  ADD KEY `idx_zone_created` (`zone`,`created_at`),
+  ADD KEY `idx_entity` (`entity_type`,`entity_id`),
+  ADD KEY `idx_actor` (`actor_id`),
+  ADD KEY `idx_action_created` (`action_type`,`created_at`);
+
+--
 -- Indexes for table `organization_transactions`
 --
 ALTER TABLE `organization_transactions`
@@ -387,6 +418,12 @@ ALTER TABLE `users`
 --
 ALTER TABLE `exchange_rates`
   MODIFY `id` int(11) unsigned NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=1;
+
+--
+-- AUTO_INCREMENT for table `finance_audit_logs`
+--
+ALTER TABLE `finance_audit_logs`
+  MODIFY `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=1;
 
 --
 -- AUTO_INCREMENT for table `organization_transactions`

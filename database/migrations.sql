@@ -180,3 +180,48 @@ CREATE TABLE `organization_transactions` (
 
 ALTER TABLE `organization_transactions`
   MODIFY `id` int(11) unsigned NOT NULL AUTO_INCREMENT;
+
+-- ========================================================
+-- SIMAK — Admin-Only Finance & Shared Audit Trail schema
+-- Date: 2026-12-10
+--
+-- Additive migration only:
+--   * Creates 1 new table: finance_audit_logs.
+--   * Does NOT alter, drop, or recreate any existing table, including the
+--     6 legacy tables and the 5 existing finance tables.
+--
+-- Reference: docs/finance-simak/admin_only/api-contract.md §14.2
+--            docs/finance-simak/admin_only/tasks.md Phase 1.3 (DDL approved 2026-12-10)
+--
+-- Type notes:
+--   * actor_id is INT UNSIGNED and deliberately has NO foreign key, so
+--     deleting a user can never delete or block audit history (D2).
+--   * entity_id is BIGINT UNSIGNED so no legacy id width is assumed.
+--   * before_values is NULL only on create; after_values is never NULL.
+--   * No updated_at and no changed_keys column: audit rows are append-only
+--     and changed keys are derived at read time.
+-- ========================================================
+
+-- --------------------------------------------------------
+-- Table structure for table `finance_audit_logs`
+-- --------------------------------------------------------
+
+CREATE TABLE `finance_audit_logs` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `actor_id` int(10) unsigned NOT NULL,
+  `actor_role` enum('admin','leader') NOT NULL,
+  `action_type` enum('create','update','correct','manual_override','deactivate','reactivate','verify','reject','void') NOT NULL,
+  `entity_type` enum('payment_item','jamaah_payment','jamaah_obligation','organization_transaction') NOT NULL,
+  `entity_id` bigint(20) unsigned NOT NULL,
+  `reference_no` varchar(40) DEFAULT NULL,
+  `zone` char(1) DEFAULT NULL,
+  `before_values` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`before_values`)),
+  `after_values` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL CHECK (json_valid(`after_values`)),
+  `note` varchar(255) DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  KEY `idx_zone_created` (`zone`,`created_at`),
+  KEY `idx_entity` (`entity_type`,`entity_id`),
+  KEY `idx_actor` (`actor_id`),
+  KEY `idx_action_created` (`action_type`,`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;

@@ -253,12 +253,14 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 ## Phase 0 — Pre-flight and decision lock
 
 ### 0.1 Capture the immutable baseline
-- [ ] Read `database/schema.sql` and `database/migrations.sql`; confirm 11 tables (6 legacy + 5 finance) and 10 foreign keys, and that `finance_audit_logs` is absent from both files and from the local database.
-- [ ] Record `CHECKSUM TABLE` for all 11 protected tables (`app_settings`, `attendances`, `events`, `keberangkatan`, `landing_sections`, `users`, `payment_items`, `user_payment_obligations`, `payment_transactions`, `exchange_rates`, `organization_transactions`).
-- [ ] Record row counts and `AUTO_INCREMENT` for the same 11 tables, plus `SELECT id, nama_lengkap, role, zona FROM users WHERE role IN ('admin','leader')` for the actor map (expected one admin id `1`, one leader id `296` zone `F` locally).
-- [ ] Record `git status --porcelain --untracked-files=all`, `php -v`, and the MariaDB server version.
-- [ ] Save the baseline as a table in `implementation-log.md`; every later phase compares against it, not against an earlier narrative.
+- [x] Read `database/schema.sql` and `database/migrations.sql`; confirm 11 tables (6 legacy + 5 finance) and 10 foreign keys, and that `finance_audit_logs` is absent from both files and from the local database.
+- [x] Record `CHECKSUM TABLE` for all 11 protected tables (`app_settings`, `attendances`, `events`, `keberangkatan`, `landing_sections`, `users`, `payment_items`, `user_payment_obligations`, `payment_transactions`, `exchange_rates`, `organization_transactions`).
+- [x] Record row counts and `AUTO_INCREMENT` for the same 11 tables, plus `SELECT id, nama_lengkap, role, zona FROM users WHERE role IN ('admin','leader')` for the actor map (expected one admin id `1`, one leader id `296` zone `F` locally).
+- [x] Record `git status --porcelain --untracked-files=all`, `php -v`, and the MariaDB server version.
+- [x] Save the baseline as a table in `implementation-log.md`; every later phase compares against it, not against an earlier narrative.
 - **Output:** a frozen baseline block (checksums, counts, actor map, toolchain) that Phase 1.6 and Phase 9.6 diff against.
+
+> Batch note (2026-12-10): baseline 0.1 was captured as the pre-DDL half of the Phase 1 batch (the database had to be started first: `mysqld --defaults-file=mysql\bin\my.ini --standalone`, server `10.4.32-MariaDB`). Admin `1`, Leader `296` zone `F`, 178 `role = 'user'` rows. Measured checksums differ from the earlier narrative reference for `exchange_rates` (`4050221879`, not `1730191838`) and `organization_transactions` (`1101286274`, first measurement); those measured values are the only valid baseline.
 
 ### 0.2 Lock the scope and the decision register
 - [ ] Confirm the fourteen action names and their mount points (`admin.php` only: 5; both entrypoints: 9) in one table, matching contract §1.1–§1.3.
@@ -272,47 +274,49 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 ## Phase 1 — Database audit and DDL confirmation
 
 > **Hard checkpoint.** Nothing in `1.3`–`1.6` may run until the user explicitly approves the `finance_audit_logs` DDL in `1.2`. No `.php` file is written in Phase 1, and `database/migrations.sql` / `database/schema.sql` stay untouched before that approval.
+>
+> Batch note (2026-12-10): 1.1–1.6 completed in one batch after the user's explicit approval of the contract §14.2 DDL (recorded verbatim in `implementation-log.md`). Zero `.php` changes; the only files touched were `database/migrations.sql`, `database/schema.sql`, and the two tracking docs.
 
 ### 1.1 Read-only schema audit
-- [ ] Confirm `SHOW TABLES` returns 11 rows and `finance_audit_logs` does not exist.
-- [ ] Confirm the local MariaDB version supports `BIGINT UNSIGNED`, `JSON`, `ENUM`, and the four secondary indexes in §14.2. Record how this MariaDB renders `JSON` (`LONGTEXT` + `CHECK (json_valid(...))` on 10.4) and confirm that `JSON` round-trips object and `null` values.
-- [ ] Confirm the `users.id`, `payment_transactions.id`, `user_payment_obligations.id`, `payment_items.id`, and `organization_transactions.id` types, so `entity_id BIGINT UNSIGNED` and `actor_id INT UNSIGNED` are safe without FKs.
-- [ ] Confirm no existing index name collides with `idx_zone_created`, `idx_entity`, `idx_actor`, `idx_action_created`.
-- [ ] Confirm the current actor map and the current row counts so the audit table starts empty with `AUTO_INCREMENT = 1`.
+- [x] Confirm `SHOW TABLES` returns 11 rows and `finance_audit_logs` does not exist.
+- [x] Confirm the local MariaDB version supports `BIGINT UNSIGNED`, `JSON`, `ENUM`, and the four secondary indexes in §14.2. Record how this MariaDB renders `JSON` (`LONGTEXT` + `CHECK (json_valid(...))` on 10.4) and confirm that `JSON` round-trips object and `null` values.
+- [x] Confirm the `users.id`, `payment_transactions.id`, `user_payment_obligations.id`, `payment_items.id`, and `organization_transactions.id` types, so `entity_id BIGINT UNSIGNED` and `actor_id INT UNSIGNED` are safe without FKs.
+- [x] Confirm no existing index name collides with `idx_zone_created`, `idx_entity`, `idx_actor`, `idx_action_created`.
+- [x] Confirm the current actor map and the current row counts so the audit table starts empty with `AUTO_INCREMENT = 1`.
 - **Output:** a facts table in the log plus an explicit "no change needed" statement for the 11 protected tables.
 
 ### 1.2 CONFIRMATION CHECKPOINT — sole additive table (approval required)
-- [ ] Present the exact `CREATE TABLE finance_audit_logs` text from contract §14.2 **verbatim** to the user (columns, four secondary keys, `ENGINE=InnoDB`, `utf8mb4`) and state that no other statement is proposed.
-- [ ] State the rationale explicitly: every Phase 2 mutation must leave one immutable, queryable before/after row with actor, action, entity, reference, zone, and note; the five existing finance tables are contractually frozen, so the trail cannot live in them, and design 03 reads only this table.
-- [ ] State the blast radius: 1 new table, 1 primary key, 4 secondary keys, **0 foreign keys**, and **0** statements against the six legacy tables or the five finance tables. `actor_id` has no FK on purpose (D2) so deleting a user can never delete or block audit history.
-- [ ] State the retention rule: append-only, no update/delete endpoint, no cascade delete, not exposed by any other endpoint, `before_values` `NULL` only on `create`.
-- [ ] State the rollback plan: dropping `finance_audit_logs` is the only unwind, it requires the same explicit approval, and it must never be combined with any other DDL.
-- [ ] Obtain explicit user approval in the conversation. Record the approval date and wording in `implementation-log.md`. **Do not run any DDL, and do not edit `database/migrations.sql` or `database/schema.sql`, before that approval.**
+- [x] Present the exact `CREATE TABLE finance_audit_logs` text from contract §14.2 **verbatim** to the user (columns, four secondary keys, `ENGINE=InnoDB`, `utf8mb4`) and state that no other statement is proposed.
+- [x] State the rationale explicitly: every Phase 2 mutation must leave one immutable, queryable before/after row with actor, action, entity, reference, zone, and note; the five existing finance tables are contractually frozen, so the trail cannot live in them, and design 03 reads only this table.
+- [x] State the blast radius: 1 new table, 1 primary key, 4 secondary keys, **0 foreign keys**, and **0** statements against the six legacy tables or the five finance tables. `actor_id` has no FK on purpose (D2) so deleting a user can never delete or block audit history.
+- [x] State the retention rule: append-only, no update/delete endpoint, no cascade delete, not exposed by any other endpoint, `before_values` `NULL` only on `create`.
+- [x] State the rollback plan: dropping `finance_audit_logs` is the only unwind, it requires the same explicit approval, and it must never be combined with any other DDL.
+- [x] Obtain explicit user approval in the conversation. Record the approval date and wording in `implementation-log.md`. **Do not run any DDL, and do not edit `database/migrations.sql` or `database/schema.sql`, before that approval.**
 - **Output:** approval recorded, DDL text frozen, `1.3`–`1.6` unblocked only by that approval.
 
 ### 1.3 Append the approved DDL to the migration log
-- [ ] Append one date-stamped block (`2026-12-10`) to `database/migrations.sql`, matching the file's existing header/banner style and referencing `docs/finance-simak/admin_only/api-contract.md` §14.2.
-- [ ] Keep the statement purely additive: one `CREATE TABLE`, no `DROP`, no `TRUNCATE`, no `ALTER` on any existing table.
-- [ ] Do not add a `changed_keys` column, an `updated_at` column, or any FK (D2, §14.2 bullet list).
+- [x] Append one date-stamped block (`2026-12-10`) to `database/migrations.sql`, matching the file's existing header/banner style and referencing `docs/finance-simak/admin_only/api-contract.md` §14.2.
+- [x] Keep the statement purely additive: one `CREATE TABLE`, no `DROP`, no `TRUNCATE`, no `ALTER` on any existing table.
+- [x] Do not add a `changed_keys` column, an `updated_at` column, or any FK (D2, §14.2 bullet list).
 - **Output:** additive-only migration block that is safe to replay against production documentation-wise.
 
 ### 1.4 Mirror the table into the canonical dump
-- [ ] Add the same table to `database/schema.sql` in phpMyAdmin dump style (backticked identifiers, `ENGINE=InnoDB`, `utf8mb4_general_ci`), placed alphabetically after `exchange_rates`.
-- [ ] Add the separate index, `AUTO_INCREMENT`, and constraint sections in the file's existing order; there is no FK section entry for this table.
-- [ ] Do not modify any existing table block, index block, or FK block.
+- [x] Add the same table to `database/schema.sql` in phpMyAdmin dump style (backticked identifiers, `ENGINE=InnoDB`, `utf8mb4_general_ci`), placed alphabetically after `exchange_rates`.
+- [x] Add the separate index, `AUTO_INCREMENT`, and constraint sections in the file's existing order; there is no FK section entry for this table.
+- [x] Do not modify any existing table block, index block, or FK block.
 - **Output:** `database/schema.sql` re-imports as 12 tables / 10 FKs with 0 errors.
 
 ### 1.5 Apply and verify locally
-- [ ] Apply the new block to `simak_db` via `mysql.exe` or phpMyAdmin; confirm 12 tables and 10 FKs (unchanged count).
-- [ ] Verify `SHOW CREATE TABLE finance_audit_logs` matches the approved DDL; confirm `created_at` defaults to `CURRENT_TIMESTAMP` and `before_values` / `after_values` accept and return JSON objects.
-- [ ] Verify the enums reject unknown values, `zone` accepts `NULL`, `entity_id` accepts a large id, and each of the four secondary keys exists.
-- [ ] Re-import `database/schema.sql` into a scratch database (`simak_schema_verify`), confirm 12 tables / 10 FKs / 0 errors, then drop the scratch database.
+- [x] Apply the new block to `simak_db` via `mysql.exe` or phpMyAdmin; confirm 12 tables and 10 FKs (unchanged count).
+- [x] Verify `SHOW CREATE TABLE finance_audit_logs` matches the approved DDL; confirm `created_at` defaults to `CURRENT_TIMESTAMP` and `before_values` / `after_values` accept and return JSON objects.
+- [x] Verify the enums reject unknown values, `zone` accepts `NULL`, `entity_id` accepts a large id, and each of the four secondary keys exists.
+- [x] Re-import `database/schema.sql` into a scratch database (`simak_schema_verify`), confirm 12 tables / 10 FKs / 0 errors, then drop the scratch database.
 - **Output:** verification table (check → expected → actual) in the log.
 
 ### 1.6 Prove the change is additive
-- [ ] Re-run `CHECKSUM TABLE` and row counts on all 11 protected tables and diff against the 0.1 baseline; every value must be identical.
-- [ ] Confirm `git diff --numstat database/` shows additions only and that no protected table statement appears in the diff.
-- [ ] Confirm `finance_audit_logs` is empty with `AUTO_INCREMENT = 1`, and record that Phase 1 wrote zero rows.
+- [x] Re-run `CHECKSUM TABLE` and row counts on all 11 protected tables and diff against the 0.1 baseline; every value must be identical.
+- [x] Confirm `git diff --numstat database/` shows additions only and that no protected table statement appears in the diff.
+- [x] Confirm `finance_audit_logs` is empty with `AUTO_INCREMENT = 1`, and record that Phase 1 wrote zero rows.
 - **Output:** additive-only evidence (checksums, counts, diffstat) recorded before any controller work starts.
 
 ---
