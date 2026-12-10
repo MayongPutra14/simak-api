@@ -398,11 +398,13 @@ Exact Indonesian messages come from contract §8 verbatim; do not paraphrase.
 ## Phase 8 — Handoff and definition of done
 
 ### 8.1 Documentation and log distillation
-- [ ] Distill the `implementation-log.md` entries into a Frontend API reference for Admin & Leader (action → request fields → response fields → errors), reusing the contract examples. *(Deferred to Sub-phase 8.2.)*
+- [x] Distill the `implementation-log.md` entries into a Frontend API reference for Admin & Leader (action → request fields → response fields → errors), reusing the contract examples. *(Delivered in Sub-phase 8.2 as `docs/finance-simak/admin-leader/admin-leader-docs-api-v1.md`.)*
 - [x] Final response lists every SQL change (the single `organization_transactions` block in `database/migrations.sql` + `database/schema.sql`) so production can be updated safely.
 - [x] Final response lists changed/created files and records decisions D1–D14 plus the fixture expectations.
 
-> **Batch 1 (2026-12-09):** 8.1 handoff audit closed, documentation only — no `.php`/`.sql`, seed, or protected-table change. The SQL change list and the file/decision/fixture inventory were re-derived from the Phase 1.3–1.7 entries rather than re-read from code, and are reported in the session's final response. `git status --porcelain --untracked-files=all` is clean. The Frontend API reference checkbox stays open by instruction; it is the only remaining Phase 8 item.
+> **Batch 1 (2026-12-09):** 8.1 handoff audit closed, documentation only — no `.php`/`.sql`, seed, or protected-table change. The SQL change list and the file/decision/fixture inventory were re-derived from the Phase 1.3–1.7 entries rather than re-read from code, and are reported in the session's final response. `git status --porcelain --untracked-files=all` is clean. The Frontend API reference checkbox stayed open in that batch and was closed in 8.2.
+
+> **Batch 2 (2026-12-10):** the Frontend API reference landed as `docs/finance-simak/admin-leader/admin-leader-docs-api-v1.md` (documents only — no `.php`/`.sql`, seed, or protected-table change). It covers transport/auth/role scope, the verified envelope + type + error catalogue, all six actions with request bounds and response shapes, and the deterministic seed expectations for `USE_MOCK = false`. The remaining 8.1 checkbox is now `[x]`, so Phase 8 is fully closed.
 
 ### 8.2 Acceptance checklist (mirrors contract §12)
 - [x] Six actions are `POST` to `admin.php`/`leader.php`, JSON body, no query string, no `Authorization` header.

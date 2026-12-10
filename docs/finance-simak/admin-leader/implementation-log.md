@@ -2,7 +2,7 @@
 
 **Purpose:** chronological, technical record of the PHP backend work for the six shared read-only Admin & Leader finance actions. This file is the raw material for the later Frontend API reference, so every entry must keep exact field names, defaults, error messages, ordering rules, and verification evidence.
 
-**Status:** Phase 1 complete (additive table + deterministic seed applied locally), Phase 2 complete (shared controller foundation: envelope, session/scope guard, validators, serializers, status authority), Phase 3 complete (shared read model, including the unified ledger), Phase 6 complete (the six actions are mounted on both `api/admin.php` and `api/leader.php` with additive edits), and Phase 7 complete (7.1–7.7: static checks, SQL reconciliation, Admin/Leader HTTP matrices, payload integrity, error-envelope/leak checks, and regression), plus a post-Phase 7 fix aligning the organization-list `summary` with the role scope (contract §9 rule 7), and Phase 8.1 complete (handoff audit and acceptance checklist; documents only). Remaining: the Frontend API reference, deferred to Sub-phase 8.2.
+**Status:** Phase 1 complete (additive table + deterministic seed applied locally), Phase 2 complete (shared controller foundation: envelope, session/scope guard, validators, serializers, status authority), Phase 3 complete (shared read model, including the unified ledger), Phase 6 complete (the six actions are mounted on both `api/admin.php` and `api/leader.php` with additive edits), and Phase 7 complete (7.1–7.7: static checks, SQL reconciliation, Admin/Leader HTTP matrices, payload integrity, error-envelope/leak checks, and regression), plus a post-Phase 7 fix aligning the organization-list `summary` with the role scope (contract §9 rule 7), Phase 8.1 complete (handoff audit and acceptance checklist; documents only), and Phase 8.2 complete (Frontend API reference published as `docs/finance-simak/admin-leader/admin-leader-docs-api-v1.md`). Phase 8 is closed; all planned sub-phases are done.
 
 **Contract:** `docs/finance-simak/admin-leader/api-contract.md` (§1–§12)
 **Task plan:** `docs/finance-simak/admin-leader/tasks.md` (Phases 0–8)
@@ -57,7 +57,7 @@
 | 5 — Endpoints B (organization, zone, history) | 5.1–5.3 | Complete: 5.1, 5.2, 5.3 implemented and CLI-verified for both roles |
 | 6 — Entrypoint wiring | 6.1–6.3 | Complete: 6.1, 6.2, 6.3 (additive `require_once` + six `case` blocks on both entrypoints, live HTTP smoke checks passed) |
 | 7 — Verification | 7.1–7.7 | Complete: 7.1–7.7 (static greps, SQL reconciliation, Admin/Leader HTTP matrices, payload integrity, error envelope/leaks, regression all clean) |
-| 8 — Handoff and acceptance | 8.1–8.2 | 8.1 done (SQL/file/decision inventory + 18 acceptance boxes ticked from recorded evidence); 8.2 pending (Frontend API reference) |
+| 8 — Handoff and acceptance | 8.1–8.2 | Complete: 8.1 (SQL/file/decision inventory + 18 acceptance boxes from recorded evidence) and 8.2 (Frontend API reference `admin-leader-docs-api-v1.md`; Phase 8 closed) |
 
 ---
 
@@ -1180,3 +1180,54 @@ Live checks ran through Apache with throwaway session files (`user_id` only, rol
 ### Open items
 
 1. Phase 8.2 — create the Frontend API reference for Admin & Leader (action → request fields → response fields → errors) from this log plus the contract examples.
+
+---
+
+## Phase 8.2 — Frontend API reference published, Phase 8 closed (documents only)
+
+**Date:** 2026-12-10
+**Runtime:** not applicable (no request, no DB query, no PHP execution in this batch; MySQL was not running and was deliberately not started)
+**Scope:** `docs/finance-simak/admin-leader/` only — no `.php`, `.sql`, seed, entrypoint, or protected-table change.
+
+### Files touched
+
+| File | Change |
+| ---- | ------ |
+| `docs/finance-simak/admin-leader/admin-leader-docs-api-v1.md` | **Created.** Frontend integration reference for the six shared read actions (§1 transport/auth/role scope, §2 envelope/types/errors, §3 the six actions, §4 deterministic seed + `USE_MOCK = false` E2E reference). |
+| `docs/finance-simak/admin-leader/tasks.md` | 8.1 API-reference checkbox ticked; the stale "stays open" note amended; a 8.2 batch note appended. Every Phase 8 box is now `[x]`. |
+| `docs/finance-simak/admin-leader/implementation-log.md` | This entry; header status and progress board row 8 updated to complete. |
+
+### What changed
+
+- **§1 Transport, authentication, role scope.** Both endpoints (`POST <VITE_API_BASE_URL>/admin.php` / `leader.php`), pure JSON body with `action`, no query string, no `Authorization`, `withCredentials: true`, the two `capabilities` objects, and a `scope` matrix including the two footnotes the implementation actually has: an Admin body `batch` is **dropped** by `get_organization_finance` / `get_finance_transaction_history` (so `scope.batch` stays `"all"`), and a Leader's `batch` is always `"all"` with `batchLocked: false` because `api/auth.php` never stores one (D3). Leader session-zone lock, blank-zone `401`, cross-zone `401`, and single-zone `get_zone_finance_summary` are stated as UI rules (`zoneLocked` → read-only control).
+- **§2 Envelope, types, errors.** Verified `200` / `400` / `401` / `500` shapes (plus the legacy `404` for an unknown action, which supersedes the contract's `400`/`errors.action` draft), raw JSON number IDR, ISO-8601 `+07:00` and `YYYY-MM-DD`, the `null` vs `[]` rules, `totalPages = 0` on empty, the full D6 status table (`verified`/`pending`/`rejected` → `posted`/`pending`/`cancelled`; organization `posted`/`pending`/`void`; `corrected` filter-only), and all 17 `400` messages plus the five `401` and one `500` message verbatim.
+- **§3 The six actions.** For each action: request-field table with defaults and bounds, the exact `data` key list as emitted, a shape-valid sample payload, and the endpoint-specific rules and error keys. Schema B is called out explicitly for `get_organization_finance` (Admin `summary` stays at the all-zone role scope while `filteredSummary`/`items`/`pagination` follow `zone`), and `get_zone_finance_summary` documents the `pilgrim` (batch-scoped) vs `organization` (zone + period-scoped, never batch-filtered) separation plus the `totals` block that has no `transactionCount`.
+- **§4 Deterministic seed.** Admin `id 1`, the jamaah under test `id 43` / `nomor_porsi "1234567890"` / zone A / blank kloter, Leader `id 296` locked to zone F; 27 organization rows (`156000000` income / `67150000` expense / `88850000` balance) with the per-zone matrix A–F; the single-jamaah obligations (`58000000` / `37000000` / `21000000` / `63.8`, `5 = 1 + 2 + 2`, `transactionsTotal 8`); 35 merged history rows with the filter matrix; the 6-month `monthlyActivity` values; a 14-step `USE_MOCK = false` smoke checklist; and a short frontend do-not list.
+- **Field-signature provenance.** Signatures came from this log first. Where the log omitted an exact key list (overview block boundaries, the zone-summary `pilgrim`/`organization`/`totals` members, `filterOptions` per action, ledger row keys), they were read once, read-only, from `controllers/AdminLeaderFinanceController.php` and cross-checked against `api-contract.md` §6–§7. No file outside `docs/` was written.
+- **Honesty markers.** Values the log does not assert (row-level amounts, reference numbers, display names, free text, sample timestamps, obligation names) are labelled illustrative both by the top-of-file convention and by an explicit note under the detail sample.
+
+### Verification
+
+| Check | Expected | Actual |
+| ----- | -------- | ------ |
+| New reference file exists | `docs/finance-simak/admin-leader/admin-leader-docs-api-v1.md` | created |
+| Required structure | §1 transport/auth/scope, §2 envelope/types/errors, §3 all six actions, §4 seed/E2E | present in that order |
+| Six actions covered | 6 | 6 (`get_finance_overview`, `get_organization_finance`, `get_jamaah_payment_summary`, `get_jamaah_payment_detail`, `get_zone_finance_summary`, `get_finance_transaction_history`) |
+| Error messages | verbatim from the recorded catalogue | 17 `errors.*` + 5 `401` + 1 `500`, no paraphrase |
+| Schema B rule stated | Admin `summary` = all zones, `filteredSummary` follows `zone` | documented with the zone-B evidence row (`27` vs `4`) |
+| Leader zone lock stated | body ignored, `zoneLocked: true`, one zone row, cross-zone `401` | documented |
+| Seed totals match the log | `156000000` / `67150000` / `88850000`, 27 rows; 35 history rows; user 43 / Leader 296 | match |
+| `tasks.md` checkboxes | 0 unchecked boxes left | Phase 8.1 box ticked; Phase 8 fully `[x]` |
+| `.php` / `.sql` / seed writes | 0 | 0 (reads only) |
+| Build / lint / formatter / HTTP probes run | none | none |
+
+### State after this batch
+
+- Phase 8 is complete and the whole task plan (Phases 0–8) is closed. The Frontend team has one integration document: `docs/finance-simak/admin-leader/admin-leader-docs-api-v1.md`.
+- `controllers/AdminLeaderFinanceController.php`, `api/admin.php`, `api/leader.php`, `api/user.php`, `api/auth.php`, `controllers/JamaahFinanceController.php`, `database/`, and every seed are unchanged by this batch; `simak_db` untouched (27 `organization_transactions`, 5 obligations, 8 `payment_transactions`).
+- Repo diff for this batch is limited to one new document plus the two tracking docs.
+
+### Open items
+
+1. None for this feature. Phase 2 write actions (record/verify/reject, organization CRUD, correction + audit, Holy Land report, live exchange rate) remain out of scope by contract §1.2 and would need their own task plan; when they land, `writeActionsEnabled` and the `corrected` status must be revisited in `admin-leader-docs-api-v1.md` §1.2 and §2.4.
+2. The `monthlyActivity` window is date-relative: re-seed or update §4.5 after 2027-05, when the 2026 fixture months leave the rolling 6-month window.
