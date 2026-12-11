@@ -75,11 +75,20 @@
  * `findExistingAuditId()` lookup — plus the four `SELECT ... FOR UPDATE` target
  * locks, `fetchObligationContext()`, and the organization write-zone resolver.
  *
+ * Phase 2.5 / 2.6 of the Phase 2 plan (tasks.md §2.5, §2.6): the FX gateway
+ * (`resolveSarRate()` over the read-only `ExchangeRateService`, the fail-closed
+ * `errors.exchangeRate` mapping, `computeIdrFromSar()`, and the IDR/SAR amount
+ * assertions), the transactional `TRX-` / `ORG-` reference generators with the
+ * unique-key retry, and the full §0.C validator set. D15 precedence is enforced
+ * by staged `collectError()` calls, so the first offending field in contract
+ * order wins no matter which validator runs first.
+ *
  * Reference: docs/finance-simak/admin-leader/api-contract.md §2–§8
- *            docs/finance-simak/admin_only/api-contract.md §3, §14.3
+ *            docs/finance-simak/admin_only/api-contract.md §3, §5, §10, §13, §14.3
  */
 
 require_once __DIR__ . '/../api/auth.php';
+require_once __DIR__ . '/ExchangeRateService.php';
 
 class AdminLeaderFinanceController
 {
@@ -99,6 +108,13 @@ class AdminLeaderFinanceController
 
   /** `all` means "no filter" for every scope filter (contract §7). */
   private const FILTER_ALL = 'all';
+
+  /** The audit log `zone` filter value for Global payment-item rows (§11.1). */
+  private const FILTER_GLOBAL = 'global';
+
+  /** Scope zone modes: every standard filter rejects `global`, the audit read accepts it. */
+  private const SCOPE_ZONE_STANDARD = 'standard';
+  private const SCOPE_ZONE_AUDIT = 'audit';
 
   /** The fixed zone alphabet; no other value is a valid zone. */
   private const ZONES = ['A', 'B', 'C', 'D', 'E', 'F'];
@@ -273,6 +289,102 @@ class AdminLeaderFinanceController
   private const AUDIT_NOTE_MAX_LENGTH = 255;
 
   // =========================================================================
+  // WRITE ENUMS AND FIELD LIMITS (tasks.md §0.C, contract §8–§10)
+  // =========================================================================
+
+  /** `payment_items.category` values written by the item actions (contract §6). */
+  private const ITEM_CATEGORIES = ['pilgrim_payment', 'holy_land_payment'];
+
+  /** `status` filter values of `get_payment_items` (contract §8.1). */
+  private const ITEM_FILTER_STATUSES = ['all', 'active', 'inactive'];
+
+  /** `status` filter values of the Holy Land report (contract §9.1). */
+  private const HOLY_LAND_STATUSES = ['all', 'paid', 'partial', 'unpaid'];
+
+  /** Manual obligation override statuses (contract §10.5). */
+  private const OBLIGATION_OVERRIDE_STATUSES = ['paid', 'partial', 'unpaid'];
+
+  /** Organization cash types accepted on a write (contract §10.6). */
+  private const ORGANIZATION_WRITE_TYPES = ['income', 'expense'];
+
+  /** Payment currencies (contract §10.1). */
+  private const PAYMENT_CURRENCIES = ['IDR', 'SAR'];
+
+  /** Audit read `entityType` values, `all` plus contract §6.2 (contract §11.1). */
+  private const AUDIT_ENTITY_FILTERS = [
+    'all',
+    'payment_item',
+    'jamaah_payment',
+    'jamaah_obligation',
+    'organization_transaction',
+  ];
+
+  /** Audit read `actionType` values, `all` plus contract §6.1 (contract §11.1). */
+  private const AUDIT_ACTION_FILTERS = [
+    'all',
+    'create',
+    'update',
+    'correct',
+    'manual_override',
+    'deactivate',
+    'reactivate',
+    'verify',
+    'reject',
+    'void',
+  ];
+
+  /** Column limits for the write payloads, enforced before SQL. */
+  private const ITEM_NAME_MAX_LENGTH = 150;
+  private const DESCRIPTION_MAX_LENGTH = 255;
+  private const PARTY_MAX_LENGTH = 150;
+  private const METHOD_MAX_LENGTH = 60;
+  private const NOTES_MAX_LENGTH = 255;
+  private const NOTE_MAX_LENGTH = 255;
+  private const STATUS_NOTE_MAX_LENGTH = 255;
+
+  /** Holy Land obligation pagination (contract §9.1). */
+  private const OBLIGATION_PER_PAGE_DEFAULT = 10;
+
+  // =========================================================================
+  // VALIDATION PRECEDENCE (tasks.md §0.C, decisions D15)
+  // =========================================================================
+
+  /**
+   * D15 order: session/role → scope → target id existence → enums → numeric
+   * amounts → exchange rate → text lengths → dates. `collectError()` keeps the
+   * retained error with the lowest stage, so the documented order holds even
+   * when a validator runs early. A call without a stage keeps the Phase 1
+   * first-wins rule byte-for-byte.
+   */
+  private const VALIDATION_STAGE_SCOPE = 20;
+  private const VALIDATION_STAGE_TARGET = 30;
+  private const VALIDATION_STAGE_ENUM = 40;
+  private const VALIDATION_STAGE_AMOUNT = 50;
+  private const VALIDATION_STAGE_RATE = 55;
+  private const VALIDATION_STAGE_TEXT = 60;
+  private const VALIDATION_STAGE_DATE = 70;
+
+  // =========================================================================
+  // REFERENCE NUMBER CONSTANTS (tasks.md §2.5, decision D8)
+  // =========================================================================
+
+  /** Server-generated reference prefixes (contract §10.1, §10.6). */
+  private const REFERENCE_PREFIX_JAMAAH = 'TRX';
+  private const REFERENCE_PREFIX_ORGANIZATION = 'ORG';
+
+  /** Delimiter and sequence width of `PREFIX-YYYYMMDD-NNNN`. */
+  private const REFERENCE_SEPARATOR = '-';
+  private const REFERENCE_DATE_DIGITS = 8;
+  private const REFERENCE_SEQUENCE_DIGITS = 4;
+
+  /** A collision on the unique reference key is retried at most three times. */
+  private const REFERENCE_ATTEMPTS = 3;
+
+  /** The two source tables that own a unique `reference_no`. */
+  private const REFERENCE_TABLE_JAMAAH = 'payment_transactions';
+  private const REFERENCE_TABLE_ORGANIZATION = 'organization_transactions';
+
+  // =========================================================================
   // SERIALIZATION CONSTANTS (tasks.md §2.4)
   // =========================================================================
 
@@ -320,8 +432,64 @@ class AdminLeaderFinanceController
    */
   private const MSG_JAMAAH_NOT_FOUND = 'Jamaah tidak ditemukan.';
 
+  // =========================================================================
+  // PHASE 2 MESSAGES (contract §13, §0.D — verbatim, never paraphrased)
+  // =========================================================================
+
+  private const MSG_SEARCH_JAMAAH_TEXT = 'searchJamaah harus berupa teks.';
+  private const MSG_SEARCH_JAMAAH_LENGTH = 'searchJamaah maksimal 100 karakter.';
+  private const MSG_SEARCH_ITEM_TEXT = 'searchItem harus berupa teks.';
+  private const MSG_SEARCH_ITEM_LENGTH = 'searchItem maksimal 100 karakter.';
+  private const MSG_CATEGORY = 'category harus salah satu dari all, pilgrim_payment, holy_land_payment.';
+  private const MSG_STATUS_ITEMS = 'status harus salah satu dari all, active, inactive.';
+  private const MSG_STATUS_HOLY_LAND = 'status harus salah satu dari all, paid, partial, unpaid.';
+  private const MSG_STATUS_OVERRIDE = 'status harus salah satu dari paid, partial, unpaid.';
+  private const MSG_ENTITY_TYPE = 'entityType harus salah satu dari all, payment_item, jamaah_payment, jamaah_obligation, organization_transaction.';
+  private const MSG_ACTION_TYPE = 'actionType tidak valid.';
+  private const MSG_ZONE_AUDIT = "zone harus 'all', 'global', atau salah satu dari A, B, C, D, E, F.";
+  private const MSG_ZONE_AUDIT_LEADER = "zone harus 'all' atau zona Anda sendiri.";
+  private const MSG_OBLIGATION_PAGE = 'obligationPage harus bilangan bulat minimal 1.';
+  private const MSG_OBLIGATION_PER_PAGE = 'obligationPerPage harus bilangan bulat antara 5 dan 50.';
+  private const MSG_ITEM_ID = 'itemId harus bilangan bulat positif.';
+  private const MSG_ITEM_NOT_FOUND = 'Item pembayaran tidak ditemukan.';
+  private const MSG_ITEM_NAME_REQUIRED = 'Nama item pembayaran wajib diisi.';
+  private const MSG_ITEM_NAME_LENGTH = 'name maksimal 150 karakter.';
+  private const MSG_DESCRIPTION_LENGTH = 'description maksimal 255 karakter.';
+  private const MSG_AMOUNT_POSITIVE = 'amount harus bilangan bulat positif.';
+  private const MSG_AMOUNT_OVERPAYMENT = 'Nominal pembayaran melebihi sisa kewajiban.';
+  private const MSG_AMOUNT_SAR_MUST_BE_EMPTY = 'amount harus dikosongkan untuk pembayaran SAR.';
+  private const MSG_IS_ACTIVE = 'isActive harus berupa boolean.';
+  private const MSG_NOTE_REQUIRED = 'note wajib diisi untuk aksi ini.';
+  private const MSG_NOTE_LENGTH = 'note maksimal 255 karakter.';
+  private const MSG_OBLIGATION_ID = 'obligationId harus bilangan bulat positif.';
+  private const MSG_OBLIGATION_NOT_FOUND = 'Kewajiban pembayaran tidak ditemukan.';
+  private const MSG_TRANSACTION_ID = 'transactionId harus bilangan bulat positif.';
+  private const MSG_TRANSACTION_NOT_FOUND = 'Transaksi tidak ditemukan.';
+  private const MSG_TRANSACTION_REJECTED_EDIT = 'Transaksi yang ditolak tidak dapat diubah.';
+  private const MSG_TRANSACTION_REJECTED_VERIFY = 'Transaksi yang ditolak tidak dapat diverifikasi.';
+  private const MSG_TRANSACTION_VOID_EDIT = 'Transaksi yang dibatalkan tidak dapat diubah.';
+  private const MSG_CURRENCY = 'currency harus salah satu dari IDR, SAR.';
+  private const MSG_ORIGINAL_AMOUNT = 'originalAmount harus berupa angka lebih dari 0.';
+  private const MSG_EXCHANGE_RATE = 'Kurs SAR–IDR tidak tersedia. Transaksi belum dapat dicatat.';
+  private const MSG_PAID_AT = 'paidAt harus berupa tanggal berformat YYYY-MM-DD atau timestamp ISO-8601.';
+  private const MSG_METHOD = 'method maksimal 60 karakter.';
+  private const MSG_NOTES = 'notes maksimal 255 karakter.';
+  private const MSG_STATUS_NOTE_REQUIRED = 'statusNote wajib diisi untuk perubahan status manual.';
+  private const MSG_STATUS_NOTE_LENGTH = 'statusNote maksimal 255 karakter.';
+  private const MSG_TYPE_WRITE = 'type harus salah satu dari income, expense.';
+  private const MSG_DESCRIPTION_REQUIRED = 'description wajib diisi.';
+  private const MSG_PARTY = 'party maksimal 150 karakter.';
+  private const MSG_RELATED_USER_ID = 'relatedUserId harus bilangan bulat positif.';
+  private const MSG_OCCURRED_AT = 'occurredAt harus berupa tanggal berformat YYYY-MM-DD atau timestamp ISO-8601.';
+
   /** Guards the one-time `SET time_zone` per request. */
   private $financeSessionPrepared = false;
+
+  /** Lazily built read-only SAR→IDR service (decision D6, D7). */
+  private $exchangeRateService = null;
+
+  /** Stage of the retained validation error, or `null` for first-wins (D15). */
+  private $validationStage = null;
 
   public function __construct($dbConnection)
   {
@@ -347,11 +515,15 @@ class AdminLeaderFinanceController
    *
    * @param array<string,mixed> $data   raw decoded request body
    * @param array<string,string>|null $errors first-error collector
+   * @param string $zoneMode `SCOPE_ZONE_STANDARD` (default) or `SCOPE_ZONE_AUDIT`
    * @return array{user:array<string,mixed>,role:string,capabilities:array<string,mixed>,scope:array<string,mixed>}
    */
-  public function getFinanceContext($data, &$errors = null)
+  public function getFinanceContext($data, &$errors = null, $zoneMode = self::SCOPE_ZONE_STANDARD)
   {
     $errors = is_array($errors) ? $errors : [];
+
+    // 0. every request starts with an empty precedence tracker (D15)
+    $this->validationStage = null;
 
     // 1. the entrypoint decides which role this request may serve
     $expectedRole = $this->resolveEntrypointRole();
@@ -364,7 +536,13 @@ class AdminLeaderFinanceController
       'user' => $authUser,
       'role' => $expectedRole,
       'capabilities' => $this->buildCapabilities($expectedRole),
-      'scope' => $this->buildScope($expectedRole, $authUser, is_array($data) ? $data : [], $errors),
+      'scope' => $this->buildScope(
+        $expectedRole,
+        $authUser,
+        is_array($data) ? $data : [],
+        $errors,
+        $zoneMode
+      ),
     ];
   }
 
@@ -1729,6 +1907,402 @@ class AdminLeaderFinanceController
   }
 
   // =========================================================================
+  // FX GATEWAY AND AMOUNT CONVERSION (tasks.md §2.5, contract §5, §10.1)
+  // =========================================================================
+
+  /**
+   * Resolve the newest verified SAR→IDR snapshot through the read-only
+   * `ExchangeRateService` (decision D6).
+   *
+   * Returns `rate` (float, max 4 decimals) plus `rateDate` (`YYYY-MM-DD`), or
+   * `null` when the service holds no verified value. No rate is ever hardcoded
+   * and this controller never writes `exchange_rates` (decision D7).
+   *
+   * @return array{rate:float,rateDate:string}|null
+   */
+  private function resolveSarRate()
+  {
+    // 1. one service instance per request keeps the cache matrix stable
+    if ($this->exchangeRateService === null) {
+      $this->exchangeRateService = new ExchangeRateService($this->conn);
+    }
+
+    $snapshot = $this->exchangeRateService->getSnapshot('SAR', 'IDR');
+
+    if (!is_array($snapshot)) {
+      return null;
+    }
+
+    $rate = $snapshot['rate'] ?? null;
+    $rateDate = $snapshot['rateDate'] ?? null;
+
+    // 2. a malformed snapshot is treated exactly like a missing one
+    if (!is_numeric($rate) || !is_finite((float) $rate) || (float) $rate <= 0) {
+      return null;
+    }
+
+    if (!is_string($rateDate) || !$this->isRealIsoDate(substr($rateDate, 0, 10))) {
+      return null;
+    }
+
+    return [
+      'rate' => round((float) $rate, 4),
+      'rateDate' => substr($rateDate, 0, 10),
+    ];
+  }
+
+  /**
+   * Resolve the SAR rate for a credit, or collect the contract §13
+   * `errors.exchangeRate` and return `null` (decision D7).
+   *
+   * The caller runs `assertValidInput()` afterwards, which turns the collected
+   * error into the `400` envelope with zero source writes and zero audit rows.
+   *
+   * @param array<string,string> $errors first-error collector
+   * @return array{rate:float,rateDate:string}|null
+   */
+  private function requireSarRate(&$errors)
+  {
+    $snapshot = $this->resolveSarRate();
+
+    if ($snapshot === null) {
+      $this->collectError($errors, 'exchangeRate', self::MSG_EXCHANGE_RATE, self::VALIDATION_STAGE_RATE);
+
+      return null;
+    }
+
+    return $snapshot;
+  }
+
+  /**
+   * Convert an original SAR amount to the IDR credit stored on the transaction
+   * (contract §10.1): `amount = (int) round(originalAmount * exchangeRate)`.
+   *
+   * @param int|float $originalAmount validated SAR amount
+   * @param int|float $rate           resolved SAR→IDR rate
+   */
+  private function computeIdrFromSar($originalAmount, $rate)
+  {
+    return (int) round((float) $originalAmount * (float) $rate);
+  }
+
+  /**
+   * Validate a raw IDR amount and return it as an `int` (contract §5).
+   *
+   * Only a JSON integer (or an integral float) `>= 1` passes. Booleans,
+   * numeric strings, fractions, `0`, and negatives are refused with the
+   * `amount` message. When `$overLimit` is supplied, a larger value is refused
+   * with `$overLimitMessage`, which is the §10.1 remaining-balance guard.
+   *
+   * @param int|null    $overLimit        upper bound, or `null` for none
+   * @param string      $overLimitMessage error copy for the upper bound
+   * @return int|null `null` when the field is absent (and optional) or invalid
+   */
+  private function assertIdrAmount(array $data, $field, $required, &$errors, $overLimit = null, $overLimitMessage = self::MSG_AMOUNT_OVERPAYMENT)
+  {
+    $present = array_key_exists($field, $data) && $data[$field] !== null && $data[$field] !== '';
+
+    // 1. a missing amount only fails when the action requires one
+    if (!$present) {
+      if ($required) {
+        $this->collectError($errors, $field, self::MSG_AMOUNT_POSITIVE, self::VALIDATION_STAGE_AMOUNT);
+      }
+
+      return null;
+    }
+
+    $raw = $data[$field];
+    $value = null;
+
+    // 2. money is a JSON integer: strings, booleans, and fractions are refused
+    if (is_int($raw)) {
+      $value = $raw;
+    } elseif (is_float($raw) && is_finite($raw) && floor($raw) === $raw) {
+      $value = (int) $raw;
+    }
+
+    if ($value === null || $value < 1 || $value > self::MAX_SAFE_INTEGER) {
+      $this->collectError($errors, $field, self::MSG_AMOUNT_POSITIVE, self::VALIDATION_STAGE_AMOUNT);
+
+      return null;
+    }
+
+    // 3. the remaining-balance guard of §10.1
+    if ($overLimit !== null && $value > (int) $overLimit) {
+      $this->collectError($errors, $field, $overLimitMessage, self::VALIDATION_STAGE_AMOUNT);
+
+      return null;
+    }
+
+    return $value;
+  }
+
+  /**
+   * Validate a raw SAR amount and return it as a `float` (contract §5, §10.1).
+   *
+   * Requires a JSON number greater than zero with at most two decimals;
+   * strings, booleans, `0`, negatives, and a third decimal are refused.
+   *
+   * @return float|null `null` when the field is absent (and optional) or invalid
+   */
+  private function assertSarAmount(array $data, $field, $required, &$errors)
+  {
+    $present = array_key_exists($field, $data) && $data[$field] !== null && $data[$field] !== '';
+
+    // 1. a missing foreign amount only fails when the action requires one
+    if (!$present) {
+      if ($required) {
+        $this->collectError($errors, $field, self::MSG_ORIGINAL_AMOUNT, self::VALIDATION_STAGE_AMOUNT);
+      }
+
+      return null;
+    }
+
+    $raw = $data[$field];
+
+    // 2. SAR is a JSON number, never a string or a boolean
+    if (!is_int($raw) && !is_float($raw)) {
+      $this->collectError($errors, $field, self::MSG_ORIGINAL_AMOUNT, self::VALIDATION_STAGE_AMOUNT);
+
+      return null;
+    }
+
+    $value = (float) $raw;
+
+    // 3. finite, positive, and at most two decimals (contract §5)
+    if (!is_finite($value) || $value <= 0 || abs($value - round($value, 2)) > 0.0000001) {
+      $this->collectError($errors, $field, self::MSG_ORIGINAL_AMOUNT, self::VALIDATION_STAGE_AMOUNT);
+
+      return null;
+    }
+
+    return round($value, 2);
+  }
+
+  /**
+   * Refuse an IDR `amount` on a SAR credit: the two shapes are mutually
+   * exclusive and the contract answers `errors.amount` (contract §10.1).
+   */
+  private function assertAmountOmitted(array $data, $field, &$errors)
+  {
+    if (!array_key_exists($field, $data) || $data[$field] === null || $data[$field] === '') {
+      return;
+    }
+
+    $this->collectError($errors, $field, self::MSG_AMOUNT_SAR_MUST_BE_EMPTY, self::VALIDATION_STAGE_AMOUNT);
+  }
+
+  // =========================================================================
+  // REFERENCE NUMBER GENERATORS (tasks.md §2.5, decision D8)
+  // =========================================================================
+
+  /**
+   * Generate `TRX-YYYYMMDD-NNNN` for a pilgrim payment (decision D8).
+   *
+   * Runs inside the caller's mutation transaction; the per-day sequence is the
+   * highest number already issued for that WIB day plus one, re-checked against
+   * the unique `uq_reference` key up to three times.
+   *
+   * @param string|null $referenceDate `paidAt` (`Y-m-d` / `Y-m-d H:i:s`); WIB today when null
+   */
+  private function nextJamaahReferenceNo($referenceDate = null)
+  {
+    return $this->nextReferenceNo(
+      self::REFERENCE_TABLE_JAMAAH,
+      self::REFERENCE_PREFIX_JAMAAH,
+      $referenceDate
+    );
+  }
+
+  /**
+   * Generate `ORG-YYYYMMDD-NNNN` for an organization cash row (decision D8).
+   *
+   * @param string|null $referenceDate `occurredAt`; WIB today when null
+   */
+  private function nextOrganizationReferenceNo($referenceDate = null)
+  {
+    return $this->nextReferenceNo(
+      self::REFERENCE_TABLE_ORGANIZATION,
+      self::REFERENCE_PREFIX_ORGANIZATION,
+      $referenceDate
+    );
+  }
+
+  /**
+   * Shared reference generator for the two source tables.
+   *
+   * A reference outside the mutation transaction would race a committed write,
+   * so the helper refuses to run. The unique key stays the final authority: a
+   * candidate that is already stored is skipped, up to `REFERENCE_ATTEMPTS`.
+   *
+   * @param string      $table         one of the two `REFERENCE_TABLE_*` constants
+   * @param string      $prefix        `TRX` or `ORG`
+   * @param string|null $referenceDate occurrence date of the row
+   */
+  private function nextReferenceNo($table, $prefix, $referenceDate = null)
+  {
+    // 1. a reference is only meaningful inside the mutation transaction
+    $this->requireMutationTransaction('nextReferenceNo()');
+
+    // 2. only the two source tables own a `reference_no`
+    if ($table !== self::REFERENCE_TABLE_JAMAAH && $table !== self::REFERENCE_TABLE_ORGANIZATION) {
+      throw new RuntimeException('nextReferenceNo() received an unknown reference table');
+    }
+
+    $day = $this->resolveReferenceDay($referenceDate);
+    $dayDigits = str_replace(self::REFERENCE_SEPARATOR, '', $day);
+    $pattern = $prefix . self::REFERENCE_SEPARATOR . $dayDigits . self::REFERENCE_SEPARATOR . '%';
+
+    // 3. read the highest sequence for the day as a locking read, so a second
+    //    generator waits for this transaction instead of reading a stale row
+    $latestSql = $table === self::REFERENCE_TABLE_JAMAAH
+      ? 'SELECT reference_no
+         FROM payment_transactions
+         WHERE reference_no LIKE :reference_pattern
+         ORDER BY LENGTH(reference_no) DESC, reference_no DESC
+         LIMIT 1
+         FOR UPDATE'
+      : 'SELECT reference_no
+         FROM organization_transactions
+         WHERE reference_no LIKE :reference_pattern
+         ORDER BY LENGTH(reference_no) DESC, reference_no DESC
+         LIMIT 1
+         FOR UPDATE';
+
+    $latest = $this->fetchOneRow($latestSql, ['reference_pattern' => $pattern]);
+    $sequence = $latest === null ? 0 : $this->extractReferenceSequence($latest['reference_no'] ?? '');
+
+    // 4. the unique reference key is the authority: retry a taken candidate
+    for ($attempt = 1; $attempt <= self::REFERENCE_ATTEMPTS; $attempt++) {
+      $candidate = $this->buildReferenceNo($prefix, $dayDigits, $sequence + $attempt);
+
+      if (!$this->referenceNoExists($table, $candidate)) {
+        return $candidate;
+      }
+    }
+
+    throw new RuntimeException(
+      'nextReferenceNo() could not find a free ' . $prefix . ' reference after '
+        . self::REFERENCE_ATTEMPTS . ' attempts'
+    );
+  }
+
+  /**
+   * Read the numeric suffix of a stored reference (`TRX-20250518-0003` → `3`).
+   */
+  private function extractReferenceSequence($referenceNo)
+  {
+    $text = (string) $referenceNo;
+    $separator = strrpos($text, self::REFERENCE_SEPARATOR);
+
+    if ($separator === false) {
+      return 0;
+    }
+
+    return (int) substr($text, $separator + 1);
+  }
+
+  /**
+   * Compose `PREFIX-YYYYMMDD-NNNN` from the resolved day and sequence.
+   */
+  private function buildReferenceNo($prefix, $dayDigits, $sequence)
+  {
+    return $prefix
+      . self::REFERENCE_SEPARATOR
+      . $dayDigits
+      . self::REFERENCE_SEPARATOR
+      . str_pad((string) $sequence, self::REFERENCE_SEQUENCE_DIGITS, '0', STR_PAD_LEFT);
+  }
+
+  /**
+   * Report whether the unique reference key already owns one candidate.
+   */
+  private function referenceNoExists($table, $referenceNo)
+  {
+    $sql = $table === self::REFERENCE_TABLE_JAMAAH
+      ? 'SELECT reference_no FROM payment_transactions WHERE reference_no = :reference_no LIMIT 1'
+      : 'SELECT reference_no FROM organization_transactions WHERE reference_no = :reference_no LIMIT 1';
+
+    return $this->fetchOneRow($sql, ['reference_no' => $referenceNo]) !== null;
+  }
+
+  /**
+   * Normalize the occurrence date used in a reference number.
+   *
+   * Defaults to the current WIB day (never PHP's default zone) and refuses an
+   * invalid value instead of silently producing a reference for today.
+   */
+  private function resolveReferenceDay($referenceDate = null)
+  {
+    // 1. only a scalar occurrence date can name a day
+    if ($referenceDate !== null && !is_string($referenceDate) && !is_int($referenceDate) && !is_float($referenceDate)) {
+      throw new RuntimeException('nextReferenceNo() received a non-scalar reference date');
+    }
+
+    $text = $this->trimOrNull($referenceDate);
+
+    // 2. no date supplied: the reference uses the current WIB day (D16)
+    if ($text === null) {
+      return (new DateTimeImmutable('now', new DateTimeZone(self::WIB_TIMEZONE)))->format('Y-m-d');
+    }
+
+    // 3. a caller that passes an already validated timestamp keeps its date part
+    $day = substr($text, 0, 10);
+
+    if (!$this->isRealIsoDate($day)) {
+      throw new RuntimeException('nextReferenceNo() received an invalid reference date');
+    }
+
+    return $day;
+  }
+
+  /**
+   * Detect the MySQL duplicate-key failure raised by `uq_reference` /
+   * `uq_org_reference`, so a caller can retry with the next sequence instead of
+   * failing the whole mutation.
+   */
+  private function isDuplicateReferenceError(Throwable $exception)
+  {
+    if (!$exception instanceof PDOException) {
+      return false;
+    }
+
+    return (int) ($exception->errorInfo[1] ?? 0) === 1062;
+  }
+
+  /**
+   * Run one reference-bearing insert, retrying with the next generated
+   * reference when the unique key reports a race (max three attempts).
+   *
+   * The callback receives the reference and performs the `INSERT`; the loop
+   * never writes a row on its own.
+   *
+   * @param string   $table         one of the two `REFERENCE_TABLE_*` constants
+   * @param string   $prefix        `TRX` or `ORG`
+   * @param string|null $referenceDate occurrence date of the row
+   * @param callable $insert        receives the reference, returns the insert result
+   * @return string accepted reference
+   */
+  private function withReferenceRetry($table, $prefix, $referenceDate, callable $insert)
+  {
+    for ($attempt = 1; $attempt <= self::REFERENCE_ATTEMPTS; $attempt++) {
+      $referenceNo = $this->nextReferenceNo($table, $prefix, $referenceDate);
+
+      try {
+        $insert($referenceNo);
+
+        return $referenceNo;
+      } catch (Throwable $e) {
+        if ($attempt >= self::REFERENCE_ATTEMPTS || !$this->isDuplicateReferenceError($e)) {
+          throw $e;
+        }
+      }
+    }
+
+    throw new RuntimeException('withReferenceRetry() exhausted every reference attempt');
+  }
+
+  // =========================================================================
   // ENTRYPOINT ROLE AND SESSION GUARD (tasks.md §2.2)
   // =========================================================================
 
@@ -1878,14 +2452,17 @@ class AdminLeaderFinanceController
    * @param array<string,mixed>  $authUser session user
    * @param array<string,mixed>  $data     raw request body
    * @param array<string,string> $errors   first-error collector
+   * @param string               $zoneMode `SCOPE_ZONE_STANDARD` or `SCOPE_ZONE_AUDIT`
    * @return array{zone:string,batch:string,zoneLocked:bool,batchLocked:bool}
    */
-  private function buildScope($role, array $authUser, array $data, &$errors)
+  private function buildScope($role, array $authUser, array $data, &$errors, $zoneMode = self::SCOPE_ZONE_STANDARD)
   {
     if ($role === self::ROLE_ADMIN) {
       // 1. admin filters are validated before the scope can be used in SQL
       return [
-        'zone' => $this->validateZone($data, $errors),
+        'zone' => $zoneMode === self::SCOPE_ZONE_AUDIT
+          ? $this->validateAuditZoneForRole(self::ROLE_ADMIN, null, $data, $errors)
+          : $this->validateZone($data, $errors),
         'batch' => $this->validateBatch($data, $errors),
         'zoneLocked' => false,
         'batchLocked' => false,
@@ -1916,15 +2493,37 @@ class AdminLeaderFinanceController
   // =========================================================================
 
   /**
-   * Record only the first offending field of a request. Every validator keeps
-   * running with a safe default so the caller can answer `400` with a single
-   * `errors` entry and no partial data.
+   * Record only the first offending field of a request, unless a later call
+   * carries a lower D15 stage. Every validator keeps running with a safe
+   * default so the caller can answer `400` with a single `errors` entry and no
+   * partial data.
+   *
+   * A call without `$stage` keeps the Phase 1 first-wins rule exactly as it
+   * was, so no read action changes behaviour.
+   *
+   * @param array<string,string> $errors first-error collector
+   * @param int|null             $stage  D15 precedence stage, `null` for first-wins
    */
-  private function collectError(&$errors, $field, $message)
+  private function collectError(&$errors, $field, $message, $stage = null)
   {
-    if ($errors === []) {
-      $errors[$field] = $message;
+    if (!is_array($errors)) {
+      $errors = [];
     }
+
+    if ($errors !== []) {
+      // 1. an unprioritized error always pins itself and is never replaced
+      if ($stage === null || $this->validationStage === null) {
+        return;
+      }
+
+      // 2. only a strictly earlier D15 stage may replace the retained error
+      if ($stage >= $this->validationStage) {
+        return;
+      }
+    }
+
+    $errors = [$field => $message];
+    $this->validationStage = $stage;
   }
 
   /**
@@ -1945,8 +2544,10 @@ class AdminLeaderFinanceController
    * and digit-only strings; rejects booleans, arrays, fractions, and
    * out-of-range values. Omitted, `null`, or `""` means the default; an invalid
    * value also falls back to the default so the caller never queries with it.
+   *
+   * @param int|null $stage D15 precedence stage, `null` for first-wins
    */
-  private function validateBoundedInt($data, $field, $default, $min, $max, $message, &$errors)
+  private function validateBoundedInt($data, $field, $default, $min, $max, $message, &$errors, $stage = null)
   {
     if (!array_key_exists($field, $data) || $data[$field] === null || $data[$field] === '') {
       return $default;
@@ -1964,7 +2565,7 @@ class AdminLeaderFinanceController
     }
 
     if ($value === null || $value < $min || $value > $max) {
-      $this->collectError($errors, $field, $message);
+      $this->collectError($errors, $field, $message, $stage);
 
       return $default;
     }
@@ -2002,8 +2603,10 @@ class AdminLeaderFinanceController
   /**
    * Enum filter: omitted/`null`/`""` means the default, `all` means no filter,
    * and any value outside the contract list is a `400`.
+   *
+   * @param int|null $stage D15 precedence stage, `null` for first-wins
    */
-  private function validateEnum($data, $field, array $allowed, $default, $message, &$errors)
+  private function validateEnum($data, $field, array $allowed, $default, $message, &$errors, $stage = null)
   {
     if (!array_key_exists($field, $data) || $data[$field] === null || $data[$field] === '') {
       return $default;
@@ -2012,7 +2615,7 @@ class AdminLeaderFinanceController
     $value = $data[$field];
 
     if (!is_string($value) || !in_array($value, $allowed, true)) {
-      $this->collectError($errors, $field, $message);
+      $this->collectError($errors, $field, $message, $stage);
 
       return $default;
     }
@@ -2314,6 +2917,876 @@ class AdminLeaderFinanceController
     }
 
     return $status;
+  }
+
+  // =========================================================================
+  // PHASE 2 READ FILTER VALIDATORS (tasks.md §2.6, contract §0.C)
+  // =========================================================================
+
+  /**
+   * Search text for one named field (`searchJamaah`, `searchItem`). Omitted or
+   * `null` means no filter; a non-text value and more than 100 characters are
+   * both refused with the field-specific copy.
+   *
+   * @return string trimmed search text, `""` when absent
+   */
+  private function validateSearchField(array $data, $field, $textMessage, $lengthMessage, &$errors)
+  {
+    if (!array_key_exists($field, $data) || $data[$field] === null) {
+      return '';
+    }
+
+    $raw = $data[$field];
+
+    // 1. a search field is text: numbers and structures are refused as non-text
+    if (!is_string($raw)) {
+      $this->collectError($errors, $field, $textMessage, self::VALIDATION_STAGE_TEXT);
+
+      return '';
+    }
+
+    $search = trim($raw);
+
+    if (mb_strlen($search, 'UTF-8') > self::SEARCH_MAX_LENGTH) {
+      $this->collectError($errors, $field, $lengthMessage, self::VALIDATION_STAGE_TEXT);
+    }
+
+    return $search;
+  }
+
+  /**
+   * `searchJamaah` (Holy Land report, contract §9.1).
+   */
+  private function validateSearchJamaah(array $data, &$errors)
+  {
+    return $this->validateSearchField(
+      $data,
+      'searchJamaah',
+      self::MSG_SEARCH_JAMAAH_TEXT,
+      self::MSG_SEARCH_JAMAAH_LENGTH,
+      $errors
+    );
+  }
+
+  /**
+   * `searchItem` (Holy Land report, contract §9.1).
+   */
+  private function validateSearchItem(array $data, &$errors)
+  {
+    return $this->validateSearchField(
+      $data,
+      'searchItem',
+      self::MSG_SEARCH_ITEM_TEXT,
+      self::MSG_SEARCH_ITEM_LENGTH,
+      $errors
+    );
+  }
+
+  /**
+   * `status` filter of `get_payment_items`: `all`, `active`, or `inactive`.
+   */
+  private function validatePaymentItemFilterStatus(array $data, &$errors)
+  {
+    return $this->validateEnum(
+      $data,
+      'status',
+      self::ITEM_FILTER_STATUSES,
+      self::FILTER_ALL,
+      self::MSG_STATUS_ITEMS,
+      $errors,
+      self::VALIDATION_STAGE_ENUM
+    );
+  }
+
+  /**
+   * `status` filter of the Holy Land report: `all`, `paid`, `partial`, `unpaid`.
+   */
+  private function validateHolyLandStatus(array $data, &$errors)
+  {
+    return $this->validateEnum(
+      $data,
+      'status',
+      self::HOLY_LAND_STATUSES,
+      self::FILTER_ALL,
+      self::MSG_STATUS_HOLY_LAND,
+      $errors,
+      self::VALIDATION_STAGE_ENUM
+    );
+  }
+
+  /**
+   * `status` of `override_obligation_status`: `paid`, `partial`, `unpaid`.
+   */
+  private function validateObligationOverrideStatus(array $data, &$errors)
+  {
+    return $this->validateEnum(
+      $data,
+      'status',
+      self::OBLIGATION_OVERRIDE_STATUSES,
+      null,
+      self::MSG_STATUS_OVERRIDE,
+      $errors,
+      self::VALIDATION_STAGE_ENUM
+    );
+  }
+
+  /**
+   * Audit `entityType` filter: `all` plus the four contract §6.2 values.
+   */
+  private function validateAuditEntityType(array $data, &$errors)
+  {
+    return $this->validateEnum(
+      $data,
+      'entityType',
+      self::AUDIT_ENTITY_FILTERS,
+      self::FILTER_ALL,
+      self::MSG_ENTITY_TYPE,
+      $errors,
+      self::VALIDATION_STAGE_ENUM
+    );
+  }
+
+  /**
+   * Audit `actionType` filter: `all` plus the nine contract §6.1 values.
+   */
+  private function validateAuditActionType(array $data, &$errors)
+  {
+    return $this->validateEnum(
+      $data,
+      'actionType',
+      self::AUDIT_ACTION_FILTERS,
+      self::FILTER_ALL,
+      self::MSG_ACTION_TYPE,
+      $errors,
+      self::VALIDATION_STAGE_ENUM
+    );
+  }
+
+  /**
+   * Audit `zone` filter (contract §11.1).
+   *
+   * An admin may keep `all`, `global` (nullable-zone payment items), or one
+   * zone A–F. A leader may keep only `all` or the session zone; `global` and
+   * every other zone answer the leader-specific copy, so no zone can be probed.
+   *
+   * @return string `all`, `global`, or one zone letter
+   */
+  private function validateAuditZone(array $context, array $data, &$errors)
+  {
+    return $this->validateAuditZoneForRole(
+      $context['role'] ?? null,
+      $context['scope']['zone'] ?? null,
+      $data,
+      $errors
+    );
+  }
+
+  /**
+   * Role-aware audit `zone` validation shared by the read action and the
+   * `SCOPE_ZONE_AUDIT` scope builder, so the filter is validated exactly once.
+   *
+   * @param string|null $role        `admin` or `leader`
+   * @param string|null $sessionZone leader session zone
+   * @return string `all`, `global`, or one zone letter
+   */
+  private function validateAuditZoneForRole($role, $sessionZone, array $data, &$errors)
+  {
+    $raw = array_key_exists('zone', $data) ? $data['zone'] : null;
+
+    // 1. omitted or blank keeps every visible row
+    if ($raw === null || (is_string($raw) && trim($raw) === '')) {
+      return self::FILTER_ALL;
+    }
+
+    $zone = is_string($raw) ? trim($raw) : null;
+
+    // 2. a leader can only narrow to the locked session zone; Global is invisible
+    if ($role === self::ROLE_LEADER) {
+      $lockedZone = $this->trimOrNull($sessionZone);
+
+      if ($zone === self::FILTER_ALL || ($zone !== null && $zone === $lockedZone)) {
+        return $zone;
+      }
+
+      $this->collectError($errors, 'zone', self::MSG_ZONE_AUDIT_LEADER, self::VALIDATION_STAGE_SCOPE);
+
+      return self::FILTER_ALL;
+    }
+
+    // 3. an admin may keep every zone plus the Global payment-item rows
+    if ($zone === self::FILTER_ALL || $zone === self::FILTER_GLOBAL || in_array($zone, self::ZONES, true)) {
+      return $zone;
+    }
+
+    $this->collectError($errors, 'zone', self::MSG_ZONE_AUDIT, self::VALIDATION_STAGE_SCOPE);
+
+    return self::FILTER_ALL;
+  }
+
+  /**
+   * Holy Land obligation pagination: `obligationPage` (>= 1) and
+   * `obligationPerPage` (5–50, default 10).
+   *
+   * @return array{obligationPage:int,obligationPerPage:int}
+   */
+  private function validateObligationPagination(array $data, &$errors)
+  {
+    $page = $this->validateBoundedInt(
+      $data,
+      'obligationPage',
+      1,
+      1,
+      self::MAX_SAFE_INTEGER,
+      self::MSG_OBLIGATION_PAGE,
+      $errors,
+      self::VALIDATION_STAGE_TARGET
+    );
+
+    $perPage = $this->validateBoundedInt(
+      $data,
+      'obligationPerPage',
+      self::OBLIGATION_PER_PAGE_DEFAULT,
+      self::PER_PAGE_MIN,
+      self::PER_PAGE_MAX,
+      self::MSG_OBLIGATION_PER_PAGE,
+      $errors,
+      self::VALIDATION_STAGE_TARGET
+    );
+
+    return ['obligationPage' => $page, 'obligationPerPage' => $perPage];
+  }
+
+  // =========================================================================
+  // PHASE 2 WRITE VALIDATORS (tasks.md §2.6, contract §0.C)
+  // =========================================================================
+
+  /**
+   * Required positive integer id field. Returns 0 when missing or invalid so a
+   * caller never queries or writes id 0.
+   *
+   * @param bool $required `false` for an optional id such as `relatedUserId`
+   */
+  private function validatePositiveId(array $data, $field, $message, &$errors, $required = true)
+  {
+    if (!array_key_exists($field, $data) || $data[$field] === null || $data[$field] === '') {
+      if ($required) {
+        $this->collectError($errors, $field, $message, self::VALIDATION_STAGE_TARGET);
+      }
+
+      return 0;
+    }
+
+    return $this->validateBoundedInt(
+      $data,
+      $field,
+      0,
+      1,
+      self::MAX_SAFE_INTEGER,
+      $message,
+      $errors,
+      self::VALIDATION_STAGE_TARGET
+    );
+  }
+
+  /**
+   * `itemId` of update / set-active (contract §8.3, §8.4).
+   */
+  private function validateItemId(array $data, &$errors)
+  {
+    return $this->validatePositiveId($data, 'itemId', self::MSG_ITEM_ID, $errors);
+  }
+
+  /**
+   * `transactionId` of the payment and organization mutations.
+   */
+  private function validateTransactionId(array $data, &$errors)
+  {
+    return $this->validatePositiveId($data, 'transactionId', self::MSG_TRANSACTION_ID, $errors);
+  }
+
+  /**
+   * `obligationId` of record / override (contract §10.1, §10.5).
+   */
+  private function validateObligationId(array $data, &$errors)
+  {
+    return $this->validatePositiveId($data, 'obligationId', self::MSG_OBLIGATION_ID, $errors);
+  }
+
+  /**
+   * Required payment-item `name`: trimmed, 1–150 characters (contract §8.2).
+   */
+  private function validateItemName(array $data, &$errors)
+  {
+    $raw = array_key_exists('name', $data) ? $data['name'] : null;
+
+    // 1. a blank or non-text name is the same required failure
+    if (!is_string($raw) || trim($raw) === '') {
+      $this->collectError($errors, 'name', self::MSG_ITEM_NAME_REQUIRED, self::VALIDATION_STAGE_TEXT);
+
+      return '';
+    }
+
+    $name = trim($raw);
+
+    if (mb_strlen($name, 'UTF-8') > self::ITEM_NAME_MAX_LENGTH) {
+      $this->collectError($errors, 'name', self::MSG_ITEM_NAME_LENGTH, self::VALIDATION_STAGE_TEXT);
+    }
+
+    return $name;
+  }
+
+  /**
+   * Optional free text: absent, `null`, or blank becomes `null`; more than the
+   * column limit answers the supplied message; every other string is trimmed.
+   */
+  private function validateOptionalText(array $data, $field, $maxLength, $message, &$errors)
+  {
+    if (!array_key_exists($field, $data) || $data[$field] === null) {
+      return null;
+    }
+
+    $raw = $data[$field];
+
+    // 1. a non-text value can never be stored in a varchar column
+    if (!is_string($raw)) {
+      $this->collectError($errors, $field, $message, self::VALIDATION_STAGE_TEXT);
+
+      return null;
+    }
+
+    $text = trim($raw);
+
+    if ($text === '') {
+      return null;
+    }
+
+    if (mb_strlen($text, 'UTF-8') > $maxLength) {
+      $this->collectError($errors, $field, $message, self::VALIDATION_STAGE_TEXT);
+
+      return null;
+    }
+
+    return $text;
+  }
+
+  /**
+   * Optional item `description`: at most 255 characters, `null` when blank
+   * (contract §8.2).
+   */
+  private function validateItemDescription(array $data, &$errors)
+  {
+    return $this->validateOptionalText(
+      $data,
+      'description',
+      self::DESCRIPTION_MAX_LENGTH,
+      self::MSG_DESCRIPTION_LENGTH,
+      $errors
+    );
+  }
+
+  /**
+   * Required item `category`: `pilgrim_payment` or `holy_land_payment`.
+   */
+  private function validateItemCategory(array $data, &$errors)
+  {
+    if (!array_key_exists('category', $data) || $data['category'] === null || $data['category'] === '') {
+      $this->collectError($errors, 'category', self::MSG_CATEGORY, self::VALIDATION_STAGE_ENUM);
+
+      return null;
+    }
+
+    return $this->validateEnum(
+      $data,
+      'category',
+      self::ITEM_CATEGORIES,
+      null,
+      self::MSG_CATEGORY,
+      $errors,
+      self::VALIDATION_STAGE_ENUM
+    );
+  }
+
+  /**
+   * Required `isActive`: a real JSON boolean, never `0` / `1` / `"true"`
+   * (contract §5, §8.4).
+   *
+   * @return bool|null
+   */
+  private function validateIsActive(array $data, &$errors)
+  {
+    if (!array_key_exists('isActive', $data) || !is_bool($data['isActive'])) {
+      $this->collectError($errors, 'isActive', self::MSG_IS_ACTIVE, self::VALIDATION_STAGE_ENUM);
+
+      return null;
+    }
+
+    return $data['isActive'];
+  }
+
+  /**
+   * `note`: required where contract §10 says so, trimmed 1–255 characters.
+   *
+   * @param bool $required `true` for update / reject / void reasons
+   * @return string|null
+   */
+  private function validateNote(array $data, $required, &$errors)
+  {
+    $present = array_key_exists('note', $data) && $data['note'] !== null;
+
+    // 1. a non-text note can never be stored in the audit column
+    if ($present && !is_string($data['note'])) {
+      $this->collectError($errors, 'note', self::MSG_NOTE_LENGTH, self::VALIDATION_STAGE_TEXT);
+
+      return null;
+    }
+
+    $text = $present ? trim($data['note']) : '';
+
+    // 2. a missing or blank note is only allowed when the action says so
+    if ($text === '') {
+      if ($required) {
+        $this->collectError($errors, 'note', self::MSG_NOTE_REQUIRED, self::VALIDATION_STAGE_TEXT);
+      }
+
+      return null;
+    }
+
+    // 3. the `finance_audit_logs.note` limit (§14.2)
+    if (mb_strlen($text, 'UTF-8') > self::NOTE_MAX_LENGTH) {
+      $this->collectError($errors, 'note', self::MSG_NOTE_LENGTH, self::VALIDATION_STAGE_TEXT);
+
+      return null;
+    }
+
+    return $text;
+  }
+
+  /**
+   * Optional `notes` of a payment or organization write: at most 255 chars.
+   */
+  private function validateNotes(array $data, &$errors)
+  {
+    return $this->validateOptionalText($data, 'notes', self::NOTES_MAX_LENGTH, self::MSG_NOTES, $errors);
+  }
+
+  /**
+   * Optional `method` of a payment write: at most 60 chars.
+   */
+  private function validateMethod(array $data, &$errors)
+  {
+    return $this->validateOptionalText($data, 'method', self::METHOD_MAX_LENGTH, self::MSG_METHOD, $errors);
+  }
+
+  /**
+   * `currency` of record / update: `IDR` or `SAR` (contract §10.1, §10.2).
+   *
+   * @param bool $required `true` for record, `false` when the stored value is kept
+   * @return string|null
+   */
+  private function validatePaymentCurrency(array $data, &$errors, $required = true)
+  {
+    if ($required && (!array_key_exists('currency', $data) || $data['currency'] === null || $data['currency'] === '')) {
+      $this->collectError($errors, 'currency', self::MSG_CURRENCY, self::VALIDATION_STAGE_ENUM);
+
+      return null;
+    }
+
+    return $this->validateEnum(
+      $data,
+      'currency',
+      self::PAYMENT_CURRENCIES,
+      null,
+      self::MSG_CURRENCY,
+      $errors,
+      self::VALIDATION_STAGE_ENUM
+    );
+  }
+
+  /**
+   * Required `statusNote` of a manual override: trimmed 1–255 characters
+   * (contract §10.5).
+   */
+  private function validateStatusNote(array $data, &$errors)
+  {
+    $raw = array_key_exists('statusNote', $data) ? $data['statusNote'] : null;
+    $text = is_string($raw) ? trim($raw) : null;
+
+    // 1. a manual status change always needs a reason
+    if ($text === null || $text === '') {
+      $this->collectError($errors, 'statusNote', self::MSG_STATUS_NOTE_REQUIRED, self::VALIDATION_STAGE_TEXT);
+
+      return null;
+    }
+
+    if (mb_strlen($text, 'UTF-8') > self::STATUS_NOTE_MAX_LENGTH) {
+      $this->collectError($errors, 'statusNote', self::MSG_STATUS_NOTE_LENGTH, self::VALIDATION_STAGE_TEXT);
+
+      return null;
+    }
+
+    return $text;
+  }
+
+  /**
+   * Required organization `type`: `income` or `expense` (contract §10.6).
+   *
+   * @param bool $required `false` when an update keeps the stored type
+   * @return string|null
+   */
+  private function validateOrganizationType(array $data, &$errors, $required = true)
+  {
+    if ($required && (!array_key_exists('type', $data) || $data['type'] === null || $data['type'] === '')) {
+      $this->collectError($errors, 'type', self::MSG_TYPE_WRITE, self::VALIDATION_STAGE_ENUM);
+
+      return null;
+    }
+
+    return $this->validateEnum(
+      $data,
+      'type',
+      self::ORGANIZATION_WRITE_TYPES,
+      null,
+      self::MSG_TYPE_WRITE,
+      $errors,
+      self::VALIDATION_STAGE_ENUM
+    );
+  }
+
+  /**
+   * Required organization `description`: trimmed 1–255 characters, free text
+   * with no category list (contract §10.6).
+   */
+  private function validateOrganizationDescription(array $data, &$errors)
+  {
+    $raw = array_key_exists('description', $data) ? $data['description'] : null;
+
+    // 1. a blank or non-text description is the same required failure
+    if (!is_string($raw) || trim($raw) === '') {
+      $this->collectError($errors, 'description', self::MSG_DESCRIPTION_REQUIRED, self::VALIDATION_STAGE_TEXT);
+
+      return '';
+    }
+
+    $description = trim($raw);
+
+    if (mb_strlen($description, 'UTF-8') > self::DESCRIPTION_MAX_LENGTH) {
+      $this->collectError($errors, 'description', self::MSG_DESCRIPTION_LENGTH, self::VALIDATION_STAGE_TEXT);
+    }
+
+    return $description;
+  }
+
+  /**
+   * Optional organization `party`: at most 150 characters.
+   */
+  private function validateParty(array $data, &$errors)
+  {
+    return $this->validateOptionalText($data, 'party', self::PARTY_MAX_LENGTH, self::MSG_PARTY, $errors);
+  }
+
+  /**
+   * Optional `relatedUserId`: `null` clears the link, otherwise an integer >= 1
+   * (contract §10.6). Existence and zone are checked separately.
+   *
+   * @return int|null
+   */
+  private function validateRelatedUserId(array $data, &$errors)
+  {
+    if (!array_key_exists('relatedUserId', $data) || $data['relatedUserId'] === null || $data['relatedUserId'] === '') {
+      return null;
+    }
+
+    $value = $this->validateBoundedInt(
+      $data,
+      'relatedUserId',
+      0,
+      1,
+      self::MAX_SAFE_INTEGER,
+      self::MSG_RELATED_USER_ID,
+      $errors,
+      self::VALIDATION_STAGE_TARGET
+    );
+
+    return $value > 0 ? $value : null;
+  }
+
+  /**
+   * `paidAt` / `occurredAt`: `YYYY-MM-DD` or an ISO-8601 timestamp.
+   *
+   * A date-only value gets `00:00:00` WIB; a timestamp with an offset is
+   * converted to WIB and one without is read as WIB. Returns the normalized
+   * `Y-m-d H:i:s` string, or `null` when absent/invalid.
+   */
+  private function validateDateTimeField(array $data, $field, $required, $message, &$errors)
+  {
+    if (!array_key_exists($field, $data) || $data[$field] === null || $data[$field] === '') {
+      if ($required) {
+        $this->collectError($errors, $field, $message, self::VALIDATION_STAGE_DATE);
+      }
+
+      return null;
+    }
+
+    $raw = $data[$field];
+
+    if (!is_string($raw)) {
+      $this->collectError($errors, $field, $message, self::VALIDATION_STAGE_DATE);
+
+      return null;
+    }
+
+    $value = $this->parseFinanceDateTime(trim($raw));
+
+    if ($value === null) {
+      $this->collectError($errors, $field, $message, self::VALIDATION_STAGE_DATE);
+    }
+
+    return $value;
+  }
+
+  /**
+   * Strict parser for the two documented date shapes. Natural-language input
+   * is refused, so only a real `YYYY-MM-DD` or ISO-8601 timestamp reaches SQL.
+   */
+  private function parseFinanceDateTime($text)
+  {
+    // 1. date only: the contract default time is 00:00:00 WIB (§10.1)
+    if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $text, $matches) === 1) {
+      if (!checkdate((int) $matches[2], (int) $matches[3], (int) $matches[1])) {
+        return null;
+      }
+
+      return $text . ' 00:00:00';
+    }
+
+    // 2. ISO-8601 timestamp: optional seconds, fraction, and offset
+    $pattern = '/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?$/';
+
+    if (preg_match($pattern, $text, $matches) !== 1) {
+      return null;
+    }
+
+    $year = (int) $matches[1];
+    $month = (int) $matches[2];
+    $day = (int) $matches[3];
+    $hour = (int) $matches[4];
+    $minute = (int) $matches[5];
+    $second = isset($matches[6]) && $matches[6] !== '' ? (int) $matches[6] : 0;
+
+    if (!checkdate($month, $day, $year) || $hour > 23 || $minute > 59 || $second > 59) {
+      return null;
+    }
+
+    // 3. normalize to the fixed WIB zone, never to PHP's default zone
+    try {
+      $timestamp = new DateTimeImmutable(str_replace(' ', 'T', $text), new DateTimeZone(self::WIB_TIMEZONE));
+    } catch (Exception $e) {
+      return null;
+    }
+
+    return $timestamp->setTimezone(new DateTimeZone(self::WIB_TIMEZONE))->format('Y-m-d H:i:s');
+  }
+
+  /**
+   * Required `paidAt` of `record_jamaah_payment` / optional in an update.
+   */
+  private function validatePaidAt(array $data, &$errors, $required = true)
+  {
+    return $this->validateDateTimeField($data, 'paidAt', $required, self::MSG_PAID_AT, $errors);
+  }
+
+  /**
+   * Required `occurredAt` of an organization record / optional in an update.
+   */
+  private function validateOccurredAt(array $data, &$errors, $required = true)
+  {
+    return $this->validateDateTimeField($data, 'occurredAt', $required, self::MSG_OCCURRED_AT, $errors);
+  }
+
+  // =========================================================================
+  // PHASE 2 TARGET EXISTENCE AND STATE CHECKS (D15 stage 3)
+  // =========================================================================
+
+  /**
+   * Confirm a payment item exists. Existence is read-only; the mutation actions
+   * lock the row through §2.4 before writing.
+   *
+   * @return array<string,mixed>|null
+   */
+  private function assertPaymentItemExists($itemId, &$errors)
+  {
+    if ((int) $itemId <= 0) {
+      return null;
+    }
+
+    $row = $this->fetchOneRow(
+      'SELECT id FROM payment_items WHERE id = :item_id LIMIT 1',
+      ['item_id' => (int) $itemId]
+    );
+
+    if ($row === null) {
+      $this->collectError($errors, 'itemId', self::MSG_ITEM_NOT_FOUND, self::VALIDATION_STAGE_TARGET);
+    }
+
+    return $row;
+  }
+
+  /**
+   * Confirm an obligation exists and return its id, owner, and stored status.
+   *
+   * @return array<string,mixed>|null
+   */
+  private function assertObligationExists($obligationId, &$errors)
+  {
+    if ((int) $obligationId <= 0) {
+      return null;
+    }
+
+    $row = $this->fetchOneRow(
+      'SELECT id, user_id, status FROM user_payment_obligations WHERE id = :obligation_id LIMIT 1',
+      ['obligation_id' => (int) $obligationId]
+    );
+
+    if ($row === null) {
+      $this->collectError($errors, 'obligationId', self::MSG_OBLIGATION_NOT_FOUND, self::VALIDATION_STAGE_TARGET);
+    }
+
+    return $row;
+  }
+
+  /**
+   * Confirm a pilgrim payment exists and return its id, obligation, owner, and
+   * stored status.
+   *
+   * @return array<string,mixed>|null
+   */
+  private function assertJamaahPaymentExists($transactionId, &$errors)
+  {
+    if ((int) $transactionId <= 0) {
+      return null;
+    }
+
+    $row = $this->fetchOneRow(
+      'SELECT id, obligation_id, user_id, status
+        FROM payment_transactions
+        WHERE id = :transaction_id
+        LIMIT 1',
+      ['transaction_id' => (int) $transactionId]
+    );
+
+    if ($row === null) {
+      $this->collectError($errors, 'transactionId', self::MSG_TRANSACTION_NOT_FOUND, self::VALIDATION_STAGE_TARGET);
+    }
+
+    return $row;
+  }
+
+  /**
+   * Confirm an organization transaction exists and return its id, zone, and
+   * stored status.
+   *
+   * @return array<string,mixed>|null
+   */
+  private function assertOrganizationTransactionExists($transactionId, &$errors)
+  {
+    if ((int) $transactionId <= 0) {
+      return null;
+    }
+
+    $row = $this->fetchOneRow(
+      'SELECT id, zone, status FROM organization_transactions WHERE id = :transaction_id LIMIT 1',
+      ['transaction_id' => (int) $transactionId]
+    );
+
+    if ($row === null) {
+      $this->collectError($errors, 'transactionId', self::MSG_TRANSACTION_NOT_FOUND, self::VALIDATION_STAGE_TARGET);
+    }
+
+    return $row;
+  }
+
+  /**
+   * A rejected payment cannot be edited (contract §10.2).
+   */
+  private function assertJamaahPaymentEditable(array $row, &$errors)
+  {
+    if (($row['status'] ?? null) === self::PAYMENT_STATUS_REJECTED) {
+      $this->collectError($errors, 'transactionId', self::MSG_TRANSACTION_REJECTED_EDIT, self::VALIDATION_STAGE_TARGET);
+
+      return false;
+    }
+
+    return true;
+  }
+
+  /**
+   * A rejected payment cannot be verified (contract §10.3).
+   */
+  private function assertJamaahPaymentVerifiable(array $row, &$errors)
+  {
+    if (($row['status'] ?? null) === self::PAYMENT_STATUS_REJECTED) {
+      $this->collectError($errors, 'transactionId', self::MSG_TRANSACTION_REJECTED_VERIFY, self::VALIDATION_STAGE_TARGET);
+
+      return false;
+    }
+
+    return true;
+  }
+
+  /**
+   * A voided organization row cannot be edited (contract §10.7).
+   */
+  private function assertOrganizationTransactionEditable(array $row, &$errors)
+  {
+    if (($row['status'] ?? null) === self::ORGANIZATION_STATUS_VOID) {
+      $this->collectError($errors, 'transactionId', self::MSG_TRANSACTION_VOID_EDIT, self::VALIDATION_STAGE_TARGET);
+
+      return false;
+    }
+
+    return true;
+  }
+
+  /**
+   * Validate `relatedUserId` against `users` (role `user`) and, when a concrete
+   * zone is supplied, against that zone.
+   *
+   * A cross-zone jamaah answers exactly like an unknown one, so a leader can
+   * never probe another zone (contract §10.6).
+   *
+   * @param string|null $allowedZone concrete zone or `all`
+   * @return array<string,mixed>|null
+   */
+  private function assertRelatedJamaahExists($relatedUserId, $allowedZone, &$errors)
+  {
+    if ($relatedUserId === null || (int) $relatedUserId <= 0) {
+      return null;
+    }
+
+    $row = $this->fetchOneRow(
+      'SELECT id, nama_lengkap, zona FROM users WHERE id = :user_id AND role = :role LIMIT 1',
+      [
+        'user_id' => (int) $relatedUserId,
+        'role' => 'user',
+      ]
+    );
+
+    if ($row === null) {
+      $this->collectError($errors, 'relatedUserId', self::MSG_JAMAAH_NOT_FOUND, self::VALIDATION_STAGE_TARGET);
+
+      return null;
+    }
+
+    $zone = $this->trimOrNull($allowedZone);
+
+    // 1. a concrete zone that does not match is reported as not found
+    if ($zone !== null && $zone !== self::FILTER_ALL && $this->trimOrNull($row['zona'] ?? null) !== $zone) {
+      $this->collectError($errors, 'relatedUserId', self::MSG_JAMAAH_NOT_FOUND, self::VALIDATION_STAGE_TARGET);
+
+      return null;
+    }
+
+    return $row;
   }
 
   // =========================================================================

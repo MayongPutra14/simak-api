@@ -330,6 +330,8 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 > Batch note (2026-12-11): 2.1 and 2.2 completed. `buildCapabilities()` now returns the full contract §3 block, `requireAdminAction()` is the single `401` guard, and the `beginMutation()` / `commitMutation()` / `rollbackMutation()` / `resolveMutationAuditId()` skeleton is in place; `respond()` refuses to emit while a transaction is open. Evidence in `implementation-log.md`.
 >
 > Batch note (2026-12-11): 2.3 and 2.4 completed. The four §14.3 snapshot builders, `resolveCanonicalStatus()` (D5, `corrected` derived from `correct` audit rows), `resolveAuditReferenceNo()` (`TRX-`/`ORG-`/`ITM-%04d`/`OPB-<year>-%04d`), `resolveAuditZone()` (D13), the atomic `insertFinanceAuditLog()` (`JSON_UNESCAPED_UNICODE`, SQL `NOW()` under `+07:00`, `before_values` `NULL` only on `create`) and the D4 `findExistingAuditId()` are in. The four `SELECT … FOR UPDATE` locks, `fetchObligationContext()`, the existing `requireLeaderZoneMatch()` gate, and the single organization write-zone resolver (admin body zone, leader session zone) are proven against a throwaway database. Evidence in `implementation-log.md`.
+>
+> Batch note (2026-12-11): 2.5 and 2.6 completed. `resolveSarRate()`/`requireSarRate()` sit on the unmodified read-only `ExchangeRateService` and fail closed to `400` `errors.exchangeRate`; `computeIdrFromSar()`, `assertIdrAmount()`, `assertSarAmount()`, and `assertAmountOmitted()` implement the §5/§10.1 amount rules; `nextJamaahReferenceNo()` / `nextOrganizationReferenceNo()` generate `TRX-YYYYMMDD-NNNN` / `ORG-YYYYMMDD-NNNN` inside the caller's transaction, reading the day's highest suffix with `FOR UPDATE` and retrying the unique key at most three times (`isDuplicateReferenceError()`, `withReferenceRetry()`, duplicate-key `1062`). Every §0.C validator is in, with staged `collectError()` calls enforcing the D15 order (scope 20 → target 30 → enum 40 → amount 50 → rate 55 → text 60 → date 70) while untagged Phase 1 calls keep the old first-wins rule. `getFinanceContext()` accepts a `SCOPE_ZONE_AUDIT` mode so the audit `zone` filter is validated by the same role-aware resolver instead of the standard scope validator. 193 table-driven CLI assertions passed against a throwaway `simak_probe_p256`; all 11 protected checksums are identical to the 0.1 baseline and `finance_audit_logs` is still empty. Evidence in `implementation-log.md`.
 
 ### 2.1 Phase 2 capabilities, scope, and the admin-only guard
 - [x] Extend `buildCapabilities()` to the contract §3 shape: `role`, `canManage`, `canManagePaymentItems` (admin only), `canViewAllZones`, `canViewAuditLog` (both roles `true`), `canRecordPayments`, `canManageOrganizationFinance`, `canOverrideObligationStatus`, `writeActionsEnabled` (both roles `true`).
@@ -361,17 +363,17 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 - **Output:** locking and scope resolution that cannot be bypassed by a payload field.
 
 ### 2.5 FX, amount, and reference-number helpers
-- [ ] Require `controllers/ExchangeRateService.php` and expose `resolveSarRate()` that calls `getSnapshot()` and returns `rate` + `rateDate`, or `null`.
-- [ ] Map a `null` snapshot to `400` `errors.exchangeRate` with `Kurs SAR–IDR tidak tersedia. Transaksi belum dapat dicatat.` (D7).
-- [ ] Add `computeIdrFromSar($originalAmount, $rate)` returning `(int) round($originalAmount * $rate)` and `assertIdrAmount()` / `assertSarAmount()` for the §5 type rules.
-- [ ] Add `nextJamaahReferenceNo()` and `nextOrganizationReferenceNo()` implementing D8 inside the caller's transaction, including the unique-key retry.
-- [ ] Confirm the service is never modified and never writes `exchange_rates` from Phase 2 code paths.
+- [x] Require `controllers/ExchangeRateService.php` and expose `resolveSarRate()` that calls `getSnapshot()` and returns `rate` + `rateDate`, or `null`.
+- [x] Map a `null` snapshot to `400` `errors.exchangeRate` with `Kurs SAR–IDR tidak tersedia. Transaksi belum dapat dicatat.` (D7).
+- [x] Add `computeIdrFromSar($originalAmount, $rate)` returning `(int) round($originalAmount * $rate)` and `assertIdrAmount()` / `assertSarAmount()` for the §5 type rules.
+- [x] Add `nextJamaahReferenceNo()` and `nextOrganizationReferenceNo()` implementing D8 inside the caller's transaction, including the unique-key retry.
+- [x] Confirm the service is never modified and never writes `exchange_rates` from Phase 2 code paths.
 - **Output:** one FX gateway and one reference generator, both prepared-statement safe and idempotent under retry.
 
 ### 2.6 Phase 2 validators and error precedence
-- [ ] Add validators for `itemId`, `transactionId`, `obligationId`, `name`, `description` (item and organization variants), `category`, `amount`, `isActive`, `currency`, `originalAmount`, `paidAt`, `method`, `notes`, `note`, `status` (items, Holy Land, override), `statusNote`, `type`, `party`, `relatedUserId`, `occurredAt`, `entityType`, `actionType`, `searchJamaah`, `searchItem`, `obligationPage`, `obligationPerPage`, and the audit `zone` variant.
-- [ ] Collect only the first offending field per action, in the D15 order, and answer `Parameter permintaan tidak valid.` with exactly one `errors` key.
-- [ ] Table-test accept/reject cases for every new validator, including `true`/`false` booleans, digit strings, fractions, `0`, negative values, and 256-character text.
+- [x] Add validators for `itemId`, `transactionId`, `obligationId`, `name`, `description` (item and organization variants), `category`, `amount`, `isActive`, `currency`, `originalAmount`, `paidAt`, `method`, `notes`, `note`, `status` (items, Holy Land, override), `statusNote`, `type`, `party`, `relatedUserId`, `occurredAt`, `entityType`, `actionType`, `searchJamaah`, `searchItem`, `obligationPage`, `obligationPerPage`, and the audit `zone` variant.
+- [x] Collect only the first offending field per action, in the D15 order, and answer `Parameter permintaan tidak valid.` with exactly one `errors` key.
+- [x] Table-test accept/reject cases for every new validator, including `true`/`false` booleans, digit strings, fractions, `0`, negative values, and 256-character text.
 - **Output:** a validator matrix recorded in the log, with no `400` that carries two error keys.
 
 ---

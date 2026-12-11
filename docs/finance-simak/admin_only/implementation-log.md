@@ -2,7 +2,7 @@
 
 **Purpose:** chronological, technical record of the PHP backend work for the fourteen Phase 2 finance actions: five admin-only actions, eight role-scoped mutations shared with Leader, and one shared audit-log read. This file is the raw material for the Frontend API reference, so every entry must keep exact action names, request fields, defaults, response keys, ordering rules, Indonesian error copy, audit snapshot keys, and verification evidence.
 
-**Status:** Phase 2.1–2.4 complete (2026-12-11). `finance_audit_logs` exists locally (0 rows), the full Phase 2 `capabilities` block ships on every `200`, `requireAdminAction()` answers the contract `401`, the shared mutation transaction skeleton is in place, and the audit authority (snapshots, canonical resolvers, atomic writer, D4 lookup) plus the four row locks are proven. No protected table, entrypoint, or frozen controller changed. Phases 2.5–2.6 are next.
+**Status:** Phase 2.1–2.6 complete (2026-12-11). `finance_audit_logs` exists locally (0 rows), the full Phase 2 `capabilities` block ships on every `200`, `requireAdminAction()` answers the contract `401`, the shared mutation transaction skeleton is in place, the audit authority (snapshots, canonical resolvers, atomic writer, D4 lookup) and the four row locks are proven, and the FX gateway, amount helpers, `TRX-`/`ORG-` reference generators, and the full §0.C validator set with D15 precedence are in. No protected table, entrypoint, or frozen controller changed. Phase 3 is next.
 
 **Contract:** `docs/finance-simak/admin_only/api-contract.md` (§1–§16)
 **Task plan:** `docs/finance-simak/admin_only/tasks.md` (Phases 0–10)
@@ -57,7 +57,7 @@
 | ----- | ---------- | ------ |
 | 0 — Pre-flight and decision lock | 0.1–0.2 | **Complete 2026-12-11.** Baseline frozen (0.1), D1–D16 + mount table + freeze list + §0.G locked (0.2) |
 | 1 — Database audit and DDL confirmation | 1.1–1.6 | **Complete 2026-12-10.** 1.2 approved, DDL appended/applied, 11 protected checksums unchanged |
-| 2 — Controller foundation and atomic audit helper | 2.1–2.6 | 2.1–2.4 **complete 2026-12-11** (capabilities, admin guard, transaction skeleton, audit snapshots/writer, row locks and target resolvers). 2.5–2.6 not started |
+| 2 — Controller foundation and atomic audit helper | 2.1–2.6 | **Complete 2026-12-11.** 2.1–2.4 capabilities, admin guard, transaction skeleton, audit snapshots/writer, row locks and target resolvers. 2.5–2.6 FX gateway, amount helpers, `TRX-`/`ORG-` references, and the full §0.C validator set with D15 precedence |
 | 3 — Admin-only payment item endpoints | 3.1–3.5 | Not started |
 | 4 — Admin-only Holy Land payment report | 4.1–4.3 | Not started |
 | 5 — Shared pilgrim payment and obligation mutations | 5.1–5.5 | Not started |
@@ -750,3 +750,91 @@ Verdict: `0 differences outside capabilities`.
 1. Phase 2.5 — `resolveSarRate()` through the read-only `ExchangeRateService`, the `errors.exchangeRate` mapping, `computeIdrFromSar()`, the IDR/SAR amount assertions, and `nextJamaahReferenceNo()` / `nextOrganizationReferenceNo()` with the unique-key retry.
 2. Phase 2.6 — the Phase 2 validators and the D15 precedence table, reusing the new zone resolver for organization writes.
 3. Phases 3–7 — action bodies that call these helpers exactly once per mutation; Phase 8 remains the first point where `api/admin.php` / `api/leader.php` change, and it stays additions-only.
+
+---
+
+## Phase 2.5–2.6 — FX gateway, amount helpers, `TRX-`/`ORG-` references, and the validator set
+
+**Date:** 2026-12-11
+**Runtime:** PHP `8.2.12` (CLI), MariaDB `10.4.32-MariaDB`, scratch database `simak_probe_p256`; the live `simak_db` was opened read-only for `CHECKSUM TABLE` only.
+**Scope:** `controllers/AdminLeaderFinanceController.php` only. No schema change, no entrypoint change, no change to `controllers/ExchangeRateService.php` or any frozen controller.
+
+### Files touched
+| File | Change |
+| ---- | ------ |
+| `controllers/AdminLeaderFinanceController.php` | `+1488 / -15`: `require_once ExchangeRateService.php`, Phase 2 message constants, write enums and column limits, D15 stage constants, reference constants, the FX/amount/reference helpers, and every §0.C validator; `collectError()`, `validateBoundedInt()`, `validateEnum()`, `buildScope()`, and `getFinanceContext()` gained additive parameters only |
+| `docs/finance-simak/admin_only/tasks.md` | 2.5 / 2.6 checked off plus the batch note |
+| `docs/finance-simak/admin_only/implementation-log.md` | this entry, the status line, and the Phase 2 progress row |
+
+### What changed
+
+**FX gateway (2.5).** `resolveSarRate()` lazily builds one `ExchangeRateService` per request and reads `getSnapshot('SAR', 'IDR')`. A missing, non-numeric, non-finite, non-positive, or dateless snapshot collapses to `null`, so no rate is ever invented and no fallback value exists. `requireSarRate()` collects `errors.exchangeRate` with the verbatim `Kurs SAR–IDR tidak tersedia. Transaksi belum dapat dicatat.` at the D15 rate stage (55). The controller never issues SQL against `exchange_rates` and never mutates the service; a stale cache may still make the service refresh on its own, which is the accepted D6 behaviour and not a controller write.
+
+**Amounts (2.5).** `computeIdrFromSar()` is `(int) round($originalAmount * $rate)`. `assertIdrAmount()` accepts a JSON integer or an integral float `>= 1`, rejects booleans, digit strings, fractions, `0`, negatives, and arrays with `amount harus bilangan bulat positif.`, and takes an optional remaining-balance bound that answers `Nominal pembayaran melebihi sisa kewajiban.`. `assertSarAmount()` accepts a number `> 0` with at most two decimals (`originalAmount harus berupa angka lebih dari 0.`). `assertAmountOmitted()` answers `amount harus dikosongkan untuk pembayaran SAR.` when both shapes are sent.
+
+**References (2.5, D8).** `nextJamaahReferenceNo()` → `TRX-YYYYMMDD-NNNN`, `nextOrganizationReferenceNo()` → `ORG-YYYYMMDD-NNNN`. Both refuse to run outside an open mutation transaction (`requireMutationTransaction()`), derive the day from the validated `paidAt` / `occurredAt` date part or the current WIB day otherwise, read the day's highest suffix with `SELECT … LIKE :pattern … ORDER BY LENGTH(reference_no) DESC, reference_no DESC LIMIT 1 FOR UPDATE`, and confirm each candidate against the unique key before returning it. `isDuplicateReferenceError()` recognises MySQL `1062`, and `withReferenceRetry()` wraps the caller's `INSERT` in a three-attempt loop so an insert-time race retries instead of losing the mutation.
+
+**Validators (2.6).** All of `itemId`, `transactionId`, `obligationId`, `name`, `description` (item + organization), `category`, `amount`, `originalAmount`, `isActive`, `currency`, `paidAt`, `occurredAt`, `method`, `notes`, `note`, `statusNote`, `status` (items / Holy Land / override), `type`, `party`, `relatedUserId`, `entityType`, `actionType`, `searchJamaah`, `searchItem`, `obligationPage`, `obligationPerPage`, and the audit `zone` variant exist as named helpers returning a safe default while collecting at most one error. Every message is the §13 copy verbatim. Existence helpers (`assertPaymentItemExists`, `assertObligationExists`, `assertJamaahPaymentExists`, `assertOrganizationTransactionExists`, `assertRelatedJamaahExists`) and state guards (`assertJamaahPaymentEditable`, `assertJamaahPaymentVerifiable`, `assertOrganizationTransactionEditable`) live next to them.
+
+**Precedence (D15).** `collectError()` gained an optional stage argument. A staged error replaces only a higher-stage one, so the documented order holds regardless of call order: scope `20` → target id/existence `30` → enum `40` → amount `50` → exchange rate `55` → text `60` → date `70`. A call without a stage keeps the Phase 1 first-wins rule untouched, so no read action can regress. `getFinanceContext()` resets the tracker on entry.
+
+**Audit zone mode.** `getFinanceContext()` and `buildScope()` accept `SCOPE_ZONE_AUDIT`; in that mode the admin scope zone is validated by `validateAuditZoneForRole()`, which keeps `all`, `global`, and `A`–`F` (leader: `all` or own zone only, `global` → `zone harus 'all' atau zona Anda sendiri.`). Standard mode still rejects `global` with the unchanged `zone` copy.
+
+### Contract checks
+| Rule | Expected | Actual |
+| ---- | -------- | ------ |
+| SAR credit with no verified rate | `400` `errors.exchangeRate`, zero source and audit writes | `requireSarRate()` returns `null` + the exact message; the caller's `assertValidInput()` turns it into the single-key `400` before any write |
+| `amount`/`originalAmount` types | integers only for IDR, ≤ 2-decimal numbers for SAR | booleans, strings, fractions, `0`, negatives all refused with the contract copy |
+| Both amount shapes on a SAR credit | `errors.amount` | `amount harus dikosongkan untuk pembayaran SAR.` |
+| Reference format | `TRX-YYYYMMDD-NNNN` / `ORG-YYYYMMDD-NNNN`, per-day sequence | highest stored suffix + 1; `TRX-20250518-0001/0002/0010` → `TRX-20250518-0011`; `ORG-20261204-0027/0028` → `ORG-20261204-0029` |
+| Reference outside a transaction | refused | `RuntimeException` naming `requires an open mutation transaction` |
+| Duplicate reference | retried, max three attempts | one synthetic `1062` → second attempt accepted; three `1062`s → exception after three calls; non-duplicate error → no retry |
+| D15 order | target → enum → amount → rate → text → date | every pair-wise probe kept the earlier stage; same-stage pairs keep the first |
+| `errors` shape | exactly one key | every probe produced 0 or 1 key, never two |
+| Legacy validator behaviour | unchanged | untagged `collectError()` still keeps the first message |
+
+### Verification
+
+**Toolchain**
+
+| Check | Expected | Actual |
+| ----- | -------- | ------ |
+| `php -l controllers/AdminLeaderFinanceController.php` | no syntax errors | `No syntax errors detected` |
+
+**Isolated CLI probe (`simak_probe_p256`, full run)**
+
+| Check | Expected | Actual |
+| ----- | -------- | ------ |
+| FX, amounts, references, retry, every validator, D15 table | all pass | 193 checks passed, 0 failed, 0 PHP warnings |
+| `computeIdrFromSar(869.12, 4890)` | contract §10.1 formula | `4249997` (`4249996.8` rounded; the §10.1 `4250000` example uses a display-rounded rate, the formula is unchanged) |
+| `resolveSarRate()` with a fresh cache row | `rate` + `rateDate` | `['rate' => 4901.52, 'rateDate' => '2026-12-03']` |
+| `resolveSarRate()` with no row and an unreachable upstream | `null`, no exception | `null`; `requireSarRate()` then produced the exact `exchangeRate` copy |
+| `nextJamaahReferenceNo()` default day | current WIB day, never PHP's zone | `TRX-<WIB Ymd>-0001` |
+| Target existence and state guards | exact copy, `null` when the id is absent | item / obligation / payment / organization / related-jamaah probes all matched (`assertRelatedJamaahExists` also refuses a cross-zone jamaah and a non-`user` account) |
+| `buildScope` audit vs standard mode | audit accepts `global`, standard rejects it, leader body zone ignored | all three branches matched |
+| Scratch fixture isolation | throwaway database only | `simak_probe_p256` cloned from `database/schema.sql`; the live `simak_db` was never the PDO target |
+
+**Isolation**
+
+| Check | Expected | Actual |
+| ----- | -------- | ------ |
+| 11 protected table checksums | identical to the 0.1 baseline | identical: `app_settings` `2010996451`, `attendances` `402448775`, `events` `1814920635`, `keberangkatan` `2731923509`, `landing_sections` `3603662873`, `users` `4201796024`, `payment_items` `2942867016`, `user_payment_obligations` `3542475513`, `payment_transactions` `140080092`, `exchange_rates` `4050221879`, `organization_transactions` `1101286274` |
+| `finance_audit_logs` in `simak_db` | 0 rows | 0 rows |
+| Scratch databases | dropped | `simak_probe_p256` dropped; `SHOW DATABASES LIKE 'simak%'` → only `simak_db` |
+| `git status --short` | controller + docs only | `M controllers/AdminLeaderFinanceController.php` before the docs edit; `git diff --numstat` → `1488 15 controllers/AdminLeaderFinanceController.php` (the 15 deletions are the five rewritten signatures/guards, nothing else) |
+| Protected files | no diff | no diff on `api/*.php`, `controllers/ExchangeRateService.php`, `controllers/JamaahFinanceController.php`, `database/schema.sql`, `database/migrations.sql` |
+| SQL hygiene | prepared statements, no DDL, no interpolation | named parameters only; 0 `CREATE`/`ALTER`/`DROP`/`TRUNCATE` in the new code |
+| Temporary probe | outside the repo, then deleted | `%TEMP%/opencode/p256_probe.php` deleted |
+
+### State after this batch
+
+- `controllers/AdminLeaderFinanceController.php` is now `+1488 / -15` against the Phase 2.1–2.4 state; Phase 2.5 and 2.6 helpers exist and are proven, and no Phase 1 behaviour changed.
+- No action body calls the new helpers yet, so the fourteen Phase 2 actions still fall through to the legacy `404` until Phase 8, and no audit row can be produced over HTTP.
+- `simak_db` is unchanged: all 11 protected checksums identical to 0.1 and `finance_audit_logs` empty.
+- Digit-only strings remain accepted for ids and pagination (form-data bodies and the Phase 1 `page`/`perPage` convention); money fields and `paidAt`/`occurredAt` stay strict.
+
+### Open items
+
+1. Phase 3.1 — `get_payment_items` with `search`, `category`, `status`, `page`, `perPage`, `summary`, `filterOptions`, and the `%`/`_`/`\` escape.
+2. Phase 3.2–3.5 — item create/update/set-active and the Holy Land report, each wired to `assertValidInput()`, the §2.4 locks, and one audit row.
+3. Phase 7 must call `getFinanceContext($data, $errors, SCOPE_ZONE_AUDIT)` (and not the standard scope) so the audit `zone` filter keeps `global`; Phase 8 stays the first entrypoint change and remains additions-only.
