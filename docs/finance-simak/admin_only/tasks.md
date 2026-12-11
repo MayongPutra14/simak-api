@@ -328,6 +328,8 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 > All Phase 2 work happens in `controllers/AdminLeaderFinanceController.php`. No action may query before `getFinanceContext()` resolves the caller, and no mutation may exist without `insertFinanceAuditLog()`.
 >
 > Batch note (2026-12-11): 2.1 and 2.2 completed. `buildCapabilities()` now returns the full contract §3 block, `requireAdminAction()` is the single `401` guard, and the `beginMutation()` / `commitMutation()` / `rollbackMutation()` / `resolveMutationAuditId()` skeleton is in place; `respond()` refuses to emit while a transaction is open. Evidence in `implementation-log.md`.
+>
+> Batch note (2026-12-11): 2.3 and 2.4 completed. The four §14.3 snapshot builders, `resolveCanonicalStatus()` (D5, `corrected` derived from `correct` audit rows), `resolveAuditReferenceNo()` (`TRX-`/`ORG-`/`ITM-%04d`/`OPB-<year>-%04d`), `resolveAuditZone()` (D13), the atomic `insertFinanceAuditLog()` (`JSON_UNESCAPED_UNICODE`, SQL `NOW()` under `+07:00`, `before_values` `NULL` only on `create`) and the D4 `findExistingAuditId()` are in. The four `SELECT … FOR UPDATE` locks, `fetchObligationContext()`, the existing `requireLeaderZoneMatch()` gate, and the single organization write-zone resolver (admin body zone, leader session zone) are proven against a throwaway database. Evidence in `implementation-log.md`.
 
 ### 2.1 Phase 2 capabilities, scope, and the admin-only guard
 - [x] Extend `buildCapabilities()` to the contract §3 shape: `role`, `canManage`, `canManagePaymentItems` (admin only), `canViewAllZones`, `canViewAuditLog` (both roles `true`), `canRecordPayments`, `canManageOrganizationFinance`, `canOverrideObligationStatus`, `writeActionsEnabled` (both roles `true`).
@@ -344,18 +346,18 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 - **Output:** one transaction pattern reused by all eight mutations, with a proven rollback path.
 
 ### 2.3 Audit snapshot builders and the audit writer
-- [ ] Add `buildPaymentItemSnapshot()`, `buildJamaahPaymentSnapshot()`, `buildJamaahObligationSnapshot()`, and `buildOrganizationSnapshot()` returning the exact §14.3 canonical keys with raw typed values.
-- [ ] Add `resolveCanonicalStatus()` implementing D5 (including `corrected` derived from an existing `correct` audit row) and reuse `normalizeTransactionStatus()` where the entity is a transaction.
-- [ ] Add `resolveAuditReferenceNo()` implementing §14.4 (`payment_transactions.reference_no`, `organization_transactions.reference_no`, `ITM-%04d`, `OPB-<year>-%04d`) and `resolveAuditZone()` implementing D13.
-- [ ] Add `insertFinanceAuditLog($actor, $actionType, $entityType, $entityId, $referenceNo, $zone, $before, $after, $note)` using one prepared `INSERT` with `JSON_UNESCAPED_UNICODE`, an explicit `created_at = NOW()` under the WIB session, and `after_values` never `null`.
-- [ ] Add `findExistingAuditId()` for the D4 idempotent no-op path.
+- [x] Add `buildPaymentItemSnapshot()`, `buildJamaahPaymentSnapshot()`, `buildJamaahObligationSnapshot()`, and `buildOrganizationSnapshot()` returning the exact §14.3 canonical keys with raw typed values.
+- [x] Add `resolveCanonicalStatus()` implementing D5 (including `corrected` derived from an existing `correct` audit row) and reuse `normalizeTransactionStatus()` where the entity is a transaction.
+- [x] Add `resolveAuditReferenceNo()` implementing §14.4 (`payment_transactions.reference_no`, `organization_transactions.reference_no`, `ITM-%04d`, `OPB-<year>-%04d`) and `resolveAuditZone()` implementing D13.
+- [x] Add `insertFinanceAuditLog($actor, $actionType, $entityType, $entityId, $referenceNo, $zone, $before, $after, $note)` using one prepared `INSERT` with `JSON_UNESCAPED_UNICODE`, an explicit `created_at = NOW()` under the WIB session, and `after_values` never `null`.
+- [x] Add `findExistingAuditId()` for the D4 idempotent no-op path.
 - **Output:** one audit writer that every mutation calls exactly once, plus a deterministic snapshot/label authority.
 
 ### 2.4 Row locks and target resolvers
-- [ ] Add `lockObligation($obligationId)`, `lockJamaahPayment($transactionId)`, `lockOrganizationTransaction($transactionId)`, and `lockPaymentItem($itemId)` using `SELECT … FOR UPDATE` inside the open transaction.
-- [ ] Add `fetchObligationContext()` returning obligation amount, verified paid sum, `status_note`, owning jamaah id, jamaah zone, item id, item name, and item category in one query.
-- [ ] Enforce the Leader target-zone check with the existing `requireLeaderZoneMatch()` **before** any write; the message is `Anda tidak memiliki akses ke data di luar zona Anda.`
-- [ ] Resolve the organization write zone through one helper: admin uses the validated body `zone`, leader uses `scope.zone` and ignores the body.
+- [x] Add `lockObligation($obligationId)`, `lockJamaahPayment($transactionId)`, `lockOrganizationTransaction($transactionId)`, and `lockPaymentItem($itemId)` using `SELECT … FOR UPDATE` inside the open transaction.
+- [x] Add `fetchObligationContext()` returning obligation amount, verified paid sum, `status_note`, owning jamaah id, jamaah zone, item id, item name, and item category in one query.
+- [x] Enforce the Leader target-zone check with the existing `requireLeaderZoneMatch()` **before** any write; the message is `Anda tidak memiliki akses ke data di luar zona Anda.`
+- [x] Resolve the organization write zone through one helper: admin uses the validated body `zone`, leader uses `scope.zone` and ignores the body.
 - **Output:** locking and scope resolution that cannot be bypassed by a payload field.
 
 ### 2.5 FX, amount, and reference-number helpers

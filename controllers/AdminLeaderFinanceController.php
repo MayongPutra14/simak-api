@@ -67,6 +67,14 @@
  * mutation transaction is still open, so `data.auditId` can only ever come from
  * a committed audit insert.
  *
+ * Phase 2.3 / 2.4 of the Phase 2 plan (tasks.md §2.3, §2.4): the audit
+ * authority — `buildPaymentItemSnapshot()`, `buildJamaahPaymentSnapshot()`,
+ * `buildJamaahObligationSnapshot()`, `buildOrganizationSnapshot()`,
+ * `resolveCanonicalStatus()` (D5), `resolveAuditReferenceNo()` (§14.4),
+ * `resolveAuditZone()` (D13), the atomic `insertFinanceAuditLog()` and the D4
+ * `findExistingAuditId()` lookup — plus the four `SELECT ... FOR UPDATE` target
+ * locks, `fetchObligationContext()`, and the organization write-zone resolver.
+ *
  * Reference: docs/finance-simak/admin-leader/api-contract.md §2–§8
  *            docs/finance-simak/admin_only/api-contract.md §3, §14.3
  */
@@ -217,6 +225,52 @@ class AdminLeaderFinanceController
     'verified' => self::DISPLAY_POSTED,
     'rejected' => self::DISPLAY_CANCELLED,
   ];
+
+  // =========================================================================
+  // AUDIT TRAIL CONSTANTS (tasks.md §2.3, contract §6.1, §6.2, §14.2)
+  // =========================================================================
+
+  /** `finance_audit_logs.entity_type` values (contract §6.2). */
+  private const AUDIT_ENTITY_PAYMENT_ITEM = 'payment_item';
+  private const AUDIT_ENTITY_JAMAAH_PAYMENT = 'jamaah_payment';
+  private const AUDIT_ENTITY_JAMAAH_OBLIGATION = 'jamaah_obligation';
+  private const AUDIT_ENTITY_ORGANIZATION = 'organization_transaction';
+
+  /** Every accepted `finance_audit_logs.entity_type`, in contract order. */
+  private const AUDIT_ENTITY_TYPES = [
+    self::AUDIT_ENTITY_PAYMENT_ITEM,
+    self::AUDIT_ENTITY_JAMAAH_PAYMENT,
+    self::AUDIT_ENTITY_JAMAAH_OBLIGATION,
+    self::AUDIT_ENTITY_ORGANIZATION,
+  ];
+
+  /** `finance_audit_logs.action_type` values (contract §6.1). */
+  private const AUDIT_ACTION_CREATE = 'create';
+  private const AUDIT_ACTION_UPDATE = 'update';
+  private const AUDIT_ACTION_CORRECT = 'correct';
+  private const AUDIT_ACTION_MANUAL_OVERRIDE = 'manual_override';
+  private const AUDIT_ACTION_DEACTIVATE = 'deactivate';
+  private const AUDIT_ACTION_REACTIVATE = 'reactivate';
+  private const AUDIT_ACTION_VERIFY = 'verify';
+  private const AUDIT_ACTION_REJECT = 'reject';
+  private const AUDIT_ACTION_VOID = 'void';
+
+  /** Every accepted `finance_audit_logs.action_type`, in contract order. */
+  private const AUDIT_ACTION_TYPES = [
+    self::AUDIT_ACTION_CREATE,
+    self::AUDIT_ACTION_UPDATE,
+    self::AUDIT_ACTION_CORRECT,
+    self::AUDIT_ACTION_MANUAL_OVERRIDE,
+    self::AUDIT_ACTION_DEACTIVATE,
+    self::AUDIT_ACTION_REACTIVATE,
+    self::AUDIT_ACTION_VERIFY,
+    self::AUDIT_ACTION_REJECT,
+    self::AUDIT_ACTION_VOID,
+  ];
+
+  /** Column limits from `finance_audit_logs` (§14.2), enforced before SQL. */
+  private const AUDIT_REFERENCE_MAX_LENGTH = 40;
+  private const AUDIT_NOTE_MAX_LENGTH = 255;
 
   // =========================================================================
   // SERIALIZATION CONSTANTS (tasks.md §2.4)
@@ -889,6 +943,789 @@ class AdminLeaderFinanceController
     }
 
     return $auditId;
+  }
+
+  /**
+   * Fail closed when a helper needs the mutation transaction that `beginMutation()`
+   * opened. A lock or an audit insert outside that transaction could commit on
+   * its own, which is exactly what contract §14.3 forbids.
+   */
+  private function requireMutationTransaction($context)
+  {
+    if (!$this->conn->inTransaction()) {
+      throw new RuntimeException($context . ' requires an open mutation transaction');
+    }
+  }
+
+  // =========================================================================
+  // AUDIT SNAPSHOTS AND AUDIT WRITER (tasks.md §2.3, contract §14.3)
+  // =========================================================================
+
+  /**
+   * Build the canonical `payment_item` snapshot (contract §14.3).
+   *
+   * Keys are exactly `name`, `description`, `category`, `amount`, `isActive`
+   * and every value stays raw: `amount` is an IDR integer and `isActive` is a
+   * real JSON boolean, never `0` / `1`.
+   *
+   * @param array<string,mixed> $row `payment_items` row
+   * @return array{name:string,description:?string,category:string,amount:int,isActive:bool}
+   */
+  private function buildPaymentItemSnapshot(array $row)
+  {
+    return [
+      'name' => (string) ($row['name'] ?? ''),
+      'description' => $this->nullIfBlank($row['description'] ?? null),
+      'category' => (string) ($row['category'] ?? ''),
+      'amount' => $this->toIdrInt($row['amount_idr'] ?? 0, 'Audit snapshot item amount'),
+      // 1. `tinyint(1)` may arrive as `0`/`1` or `"0"`/`"1"`; emit a boolean
+      'isActive' => (int) ($row['is_active'] ?? 0) === 1,
+    ];
+  }
+
+  /**
+   * Build the canonical `jamaah_payment` snapshot (contract §14.3).
+   *
+   * Keys are exactly `obligationId`, `userId`, `amount`, `currency`,
+   * `originalCurrency`, `originalAmount`, `exchangeRate`, `exchangeRateDate`,
+   * `method`, `paidAt`, `status`, `notes`. The foreign amount keeps max 2
+   * decimals and the frozen rate max 4 (contract §5); `paidAt` is emitted as
+   * an ISO-8601 `+07:00` timestamp and `status` is the canonical badge (D5).
+   *
+   * `$hasCorrection` is `null` to auto-detect a `correct` audit row, `true` for
+   * the after-snapshot of the correction being written right now, and `false`
+   * when the caller already knows the entity has no correction.
+   *
+   * @param array<string,mixed> $row           `payment_transactions` row
+   * @param bool|null           $hasCorrection correction badge override
+   * @return array<string,mixed>
+   */
+  private function buildJamaahPaymentSnapshot(array $row, $hasCorrection = null)
+  {
+    $currency = $this->nullIfBlank($row['currency'] ?? null);
+    $originalCurrency = $this->nullIfBlank($row['original_currency'] ?? null);
+
+    return [
+      'obligationId' => (int) ($row['obligation_id'] ?? 0),
+      'userId' => (int) ($row['user_id'] ?? 0),
+      'amount' => $this->toIdrInt($row['amount_idr'] ?? 0, 'Audit snapshot payment amount'),
+      'currency' => $currency === null ? null : strtoupper($currency),
+      'originalCurrency' => $originalCurrency === null ? null : strtoupper($originalCurrency),
+      'originalAmount' => $this->toDecimalFloat($row['original_amount'] ?? null, 2),
+      'exchangeRate' => $this->toDecimalFloat($row['exchange_rate'] ?? null, 4),
+      'exchangeRateDate' => $this->formatDateOnly($row['exchange_rate_date'] ?? null),
+      'method' => $this->nullIfBlank($row['method'] ?? null),
+      'paidAt' => $this->formatWibTimestamp($row['paid_at'] ?? null),
+      'status' => $this->resolveCanonicalStatus(
+        self::AUDIT_ENTITY_JAMAAH_PAYMENT,
+        $row,
+        $hasCorrection
+      ),
+      'notes' => $this->nullIfBlank($row['notes'] ?? null),
+    ];
+  }
+
+  /**
+   * Build the canonical `jamaah_obligation` snapshot (contract §14.3).
+   *
+   * Keys are exactly `status` and `statusNote`. The caller passes the derived
+   * status (contract §9.3) so a manual override is snapshotted as the value the
+   * API emits; without it the stored enum is used unchanged.
+   *
+   * @param array<string,mixed> $row             `user_payment_obligations` row
+   * @param string|null         $canonicalStatus derived obligation status
+   * @return array{status:string,statusNote:?string}
+   */
+  private function buildJamaahObligationSnapshot(array $row, $canonicalStatus = null)
+  {
+    // 1. a supplied status wins; otherwise trust the stored canonical enum
+    $status = $canonicalStatus === null
+      ? $this->resolveCanonicalStatus(self::AUDIT_ENTITY_JAMAAH_OBLIGATION, $row)
+      : $this->normalizeCanonicalObligationStatus($canonicalStatus);
+
+    return [
+      'status' => $status,
+      'statusNote' => $this->nullIfBlank($row['status_note'] ?? null),
+    ];
+  }
+
+  /**
+   * Build the canonical `organization_transaction` snapshot (contract §14.3).
+   *
+   * Keys are exactly `zone`, `type`, `amount`, `description`, `party`,
+   * `relatedUserId`, `occurredAt`, `status`, `notes`. `party` reads
+   * `party_name`, `relatedUserId` stays an integer or `null`, and `status` is
+   * the canonical badge (D5) — `corrected` on a correction, `cancelled` after
+   * a void.
+   *
+   * @param array<string,mixed> $row           `organization_transactions` row
+   * @param bool|null           $hasCorrection correction badge override
+   * @return array<string,mixed>
+   */
+  private function buildOrganizationSnapshot(array $row, $hasCorrection = null)
+  {
+    $relatedUserId = $row['related_user_id'] ?? null;
+
+    return [
+      'zone' => $this->nullIfBlank($row['zone'] ?? null),
+      'type' => (string) ($row['type'] ?? ''),
+      'amount' => $this->toIdrInt($row['amount_idr'] ?? 0, 'Audit snapshot organization amount'),
+      'description' => (string) ($row['description'] ?? ''),
+      'party' => $this->nullIfBlank($row['party_name'] ?? null),
+      'relatedUserId' => $relatedUserId === null ? null : (int) $relatedUserId,
+      'occurredAt' => $this->formatWibTimestamp($row['occurred_at'] ?? null),
+      'status' => $this->resolveCanonicalStatus(
+        self::AUDIT_ENTITY_ORGANIZATION,
+        $row,
+        $hasCorrection
+      ),
+      'notes' => $this->nullIfBlank($row['notes'] ?? null),
+    ];
+  }
+
+  /**
+   * Resolve the canonical status of one audited entity (decision D5).
+   *
+   * Transactions reuse `normalizeTransactionStatus()`, so a rejection or a void
+   * becomes `cancelled`, a raw `pending` stays `pending`, and `corrected`
+   * overlays `posted` when a `correct` audit row exists. An obligation stores
+   * its canonical enum (`paid` / `partial` / `unpaid`) directly, and a payment
+   * item has no lifecycle status at all.
+   *
+   * @param string              $entityType    one of the `AUDIT_ENTITY_*` values
+   * @param array<string,mixed> $row           source row
+   * @param bool|null           $hasCorrection correction badge override
+   * @return string|null canonical status, or `null` when the entity has none
+   */
+  private function resolveCanonicalStatus($entityType, array $row, $hasCorrection = null)
+  {
+    // 1. a jamaah payment maps `verified`/`pending`/`rejected`
+    if ($entityType === self::AUDIT_ENTITY_JAMAAH_PAYMENT) {
+      return $this->normalizeTransactionStatus(
+        self::STATUS_SOURCE_JAMAAH,
+        $row['status'] ?? null,
+        $this->shouldTreatAsCorrected($entityType, $row, $hasCorrection)
+      );
+    }
+
+    // 2. an organization row maps `posted`/`pending`/`void`
+    if ($entityType === self::AUDIT_ENTITY_ORGANIZATION) {
+      return $this->normalizeTransactionStatus(
+        self::STATUS_SOURCE_ORGANIZATION,
+        $row['status'] ?? null,
+        $this->shouldTreatAsCorrected($entityType, $row, $hasCorrection)
+      );
+    }
+
+    // 3. an obligation has no `corrected` badge, only its derived enum
+    if ($entityType === self::AUDIT_ENTITY_JAMAAH_OBLIGATION) {
+      return $this->normalizeCanonicalObligationStatus($row['status'] ?? null);
+    }
+
+    // 4. a payment item carries no status in its snapshot
+    return null;
+  }
+
+  /**
+   * Decide whether the entity has a correction badge.
+   *
+   * An explicit override wins; otherwise the audit trail is asked, so a later
+   * read of a corrected row still emits `corrected` without rewriting the
+   * source enum (contract §6.3).
+   *
+   * @param string              $entityType    audited entity type
+   * @param array<string,mixed> $row           source row
+   * @param bool|null           $hasCorrection explicit override
+   * @return bool
+   */
+  private function shouldTreatAsCorrected($entityType, array $row, $hasCorrection)
+  {
+    if ($hasCorrection !== null) {
+      return $hasCorrection === true;
+    }
+
+    $entityId = (int) ($row['id'] ?? 0);
+
+    if ($entityId <= 0) {
+      return false;
+    }
+
+    return $this->hasCorrectionAuditRow($entityType, $entityId);
+  }
+
+  /**
+   * Whether a `correct` audit row already exists for one entity.
+   *
+   * @param string $entityType audited entity type
+   * @param int    $entityId   source row id
+   * @return bool
+   */
+  private function hasCorrectionAuditRow($entityType, $entityId)
+  {
+    $row = $this->fetchOneRow(
+      'SELECT id
+        FROM finance_audit_logs
+        WHERE entity_type = :entity_type
+          AND entity_id = :entity_id
+          AND action_type = :action_type
+        ORDER BY id DESC
+        LIMIT 1',
+      [
+        'entity_type' => $entityType,
+        'entity_id' => (int) $entityId,
+        'action_type' => self::AUDIT_ACTION_CORRECT,
+      ]
+    );
+
+    return $row !== null;
+  }
+
+  /**
+   * Normalize a stored obligation status to the canonical enum.
+   *
+   * An unknown value fails closed to `unpaid`, the only status that can never
+   * inflate a money total.
+   *
+   * @param mixed $storedStatus raw `user_payment_obligations.status`
+   * @return string `paid`, `partial`, or `unpaid`
+   */
+  private function normalizeCanonicalObligationStatus($storedStatus)
+  {
+    $status = strtolower(trim((string) $storedStatus));
+
+    if (!in_array($status, [self::DERIVED_PAID, self::DERIVED_PARTIAL, self::DERIVED_UNPAID], true)) {
+      return self::DERIVED_UNPAID;
+    }
+
+    return $status;
+  }
+
+  /**
+   * Resolve the audit `reference_no` snapshot (contract §14.4).
+   *
+   * Payments and organization rows keep their own reference; a payment item is
+   * `ITM-%04d`; an obligation is `OPB-<created year>-%04d` with the year read
+   * from the WIB creation date.
+   *
+   * @param string              $entityType audited entity type
+   * @param array<string,mixed> $row        source row
+   * @return string|null
+   */
+  private function resolveAuditReferenceNo($entityType, array $row)
+  {
+    // 1. a transaction already owns its displayed reference
+    if (
+      $entityType === self::AUDIT_ENTITY_JAMAAH_PAYMENT
+      || $entityType === self::AUDIT_ENTITY_ORGANIZATION
+    ) {
+      return $this->nullIfBlank($row['reference_no'] ?? null);
+    }
+
+    $entityId = (int) ($row['id'] ?? 0);
+
+    if ($entityId <= 0) {
+      return null;
+    }
+
+    // 2. a payment item reference is derived from its id
+    if ($entityType === self::AUDIT_ENTITY_PAYMENT_ITEM) {
+      return sprintf('ITM-%04d', $entityId);
+    }
+
+    // 3. an obligation reference carries its creation year in WIB
+    if ($entityType === self::AUDIT_ENTITY_JAMAAH_OBLIGATION) {
+      $createdDate = $this->formatDateOnly($row['created_at'] ?? null);
+      $year = $createdDate === null
+        ? (new DateTimeImmutable('now', new DateTimeZone(self::WIB_TIMEZONE)))->format('Y')
+        : substr($createdDate, 0, 4);
+
+      return sprintf('OPB-%s-%04d', $year, $entityId);
+    }
+
+    return null;
+  }
+
+  /**
+   * Resolve the audit `zone` snapshot (decision D13).
+   *
+   * A jamaah entity uses the jamaah's current zone, an organization row uses
+   * its own zone, and a payment item is Global (`null`) — the only entity that
+   * may store a `NULL` zone (contract §14.2).
+   *
+   * @param string              $entityType audited entity type
+   * @param array<string,mixed> $row        source row, optionally joined with `jamaah_zone`
+   * @return string|null
+   */
+  private function resolveAuditZone($entityType, array $row)
+  {
+    // 1. only a payment item may be Global
+    if ($entityType === self::AUDIT_ENTITY_PAYMENT_ITEM) {
+      return null;
+    }
+
+    // 2. organization cash keeps the transaction zone
+    if ($entityType === self::AUDIT_ENTITY_ORGANIZATION) {
+      return $this->normalizeAuditZone($row['zone'] ?? null);
+    }
+
+    // 3. jamaah entities use the jamaah's current zone
+    $jamaahZone = $row['jamaah_zone'] ?? ($row['zona'] ?? ($row['zone'] ?? null));
+
+    return $this->normalizeAuditZone($jamaahZone);
+  }
+
+  /**
+   * Keep a zone snapshot inside A–F; anything else becomes `null`.
+   *
+   * @param mixed $zone raw zone value
+   * @return string|null
+   */
+  private function normalizeAuditZone($zone)
+  {
+    if (!is_scalar($zone)) {
+      return null;
+    }
+
+    $text = $this->trimOrNull($zone);
+
+    if ($text === null) {
+      return null;
+    }
+
+    $text = strtoupper($text);
+
+    return in_array($text, self::ZONES, true) ? $text : null;
+  }
+
+  /**
+   * Insert exactly one `finance_audit_logs` row (contract §14.2, §14.3).
+   *
+   * Must run inside the mutation transaction opened by `beginMutation()`; the
+   * call throws otherwise, so an audit row can never commit without its source
+   * write. `before_values` is `NULL` only on `create`, `after_values` is always
+   * present, both are JSON-encoded with `JSON_UNESCAPED_UNICODE`, and
+   * `created_at` is SQL `NOW()` under the WIB session (decision D16).
+   *
+   * @param array<string,mixed>  $actor      resolved session user (or full context)
+   * @param string               $actionType contract §6.1 value
+   * @param string               $entityType contract §6.2 value
+   * @param int                  $entityId   source row id
+   * @param string|null          $referenceNo contract §14.4 value
+   * @param string|null          $zone       A–F, or `null` for a payment item
+   * @param array<string,mixed>|null $before full before snapshot, `null` on create
+   * @param array<string,mixed>  $after      full after snapshot
+   * @param string|null          $note       request note / status note
+   * @return int inserted audit row id
+   */
+  private function insertFinanceAuditLog(
+    $actor,
+    $actionType,
+    $entityType,
+    $entityId,
+    $referenceNo,
+    $zone,
+    $before,
+    $after,
+    $note
+  ) {
+    // 1. one mutation = one transaction = one audit row
+    $this->requireMutationTransaction('insertFinanceAuditLog()');
+
+    // 2. the write only happens after the column limits are known to hold
+    $identity = $this->resolveAuditActor($actor);
+    $entityId = (int) $entityId;
+
+    if (!in_array($actionType, self::AUDIT_ACTION_TYPES, true)) {
+      throw new RuntimeException('insertFinanceAuditLog(): unknown action type');
+    }
+
+    if (!in_array($entityType, self::AUDIT_ENTITY_TYPES, true)) {
+      throw new RuntimeException('insertFinanceAuditLog(): unknown entity type');
+    }
+
+    if ($entityId <= 0) {
+      throw new RuntimeException('insertFinanceAuditLog(): entity id must be positive');
+    }
+
+    // 3. `before_values` is NULL only on create; `after_values` is never NULL
+    if (!is_array($after)) {
+      throw new RuntimeException('insertFinanceAuditLog(): after_values is required');
+    }
+
+    if ($before === null && $actionType !== self::AUDIT_ACTION_CREATE) {
+      throw new RuntimeException('insertFinanceAuditLog(): before_values may be NULL only on create');
+    }
+
+    if ($before !== null && !is_array($before)) {
+      throw new RuntimeException('insertFinanceAuditLog(): before_values must be a snapshot');
+    }
+
+    $referenceNoText = $this->nullIfBlank($referenceNo);
+    $noteText = $this->nullIfBlank($note);
+
+    if ($referenceNoText !== null && mb_strlen($referenceNoText, 'UTF-8') > self::AUDIT_REFERENCE_MAX_LENGTH) {
+      throw new RuntimeException('insertFinanceAuditLog(): reference number exceeds the column limit');
+    }
+
+    if ($noteText !== null && mb_strlen($noteText, 'UTF-8') > self::AUDIT_NOTE_MAX_LENGTH) {
+      throw new RuntimeException('insertFinanceAuditLog(): note exceeds the column limit');
+    }
+
+    // 4. store raw JSON values, never formatted strings
+    $beforeJson = $before === null
+      ? null
+      : json_encode($before, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    $afterJson = json_encode($after, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+
+    if ($beforeJson === false || $afterJson === false) {
+      throw new RuntimeException('insertFinanceAuditLog(): snapshot could not be encoded as JSON');
+    }
+
+    $statement = $this->conn->prepare(
+      'INSERT INTO finance_audit_logs
+        (actor_id, actor_role, action_type, entity_type, entity_id, reference_no, zone, before_values, after_values, note, created_at)
+      VALUES
+        (:actor_id, :actor_role, :action_type, :entity_type, :entity_id, :reference_no, :zone, :before_values, :after_values, :note, NOW())'
+    );
+
+    $params = [
+      'actor_id' => $identity['id'],
+      'actor_role' => $identity['role'],
+      'action_type' => $actionType,
+      'entity_type' => $entityType,
+      'entity_id' => $entityId,
+      'reference_no' => $referenceNoText,
+      'zone' => $this->normalizeAuditZone($zone),
+      'before_values' => $beforeJson,
+      'after_values' => $afterJson,
+      'note' => $noteText,
+    ];
+
+    foreach ($params as $name => $value) {
+      if ($value === null) {
+        $statement->bindValue(':' . $name, null, PDO::PARAM_NULL);
+      } elseif (is_int($value)) {
+        $statement->bindValue(':' . $name, $value, PDO::PARAM_INT);
+      } else {
+        $statement->bindValue(':' . $name, $value, PDO::PARAM_STR);
+      }
+    }
+
+    $statement->execute();
+
+    // 5. a mutation that cannot name its audit row must not commit
+    $auditId = (int) $this->conn->lastInsertId();
+
+    if ($auditId <= 0) {
+      throw new RuntimeException('insertFinanceAuditLog(): audit insert returned no row id');
+    }
+
+    return $auditId;
+  }
+
+  /**
+   * Resolve the audit actor pair from the verified session user (decision D2).
+   *
+   * Accepts either the `user` block of `getFinanceContext()` or the whole
+   * context. Only `admin` and `leader` may write, and `actor_id` is snapshotted
+   * with `actor_role` because the table has no FK on purpose.
+   *
+   * @param array<string,mixed> $actor resolved session user or finance context
+   * @return array{id:int,role:string}
+   */
+  private function resolveAuditActor($actor)
+  {
+    $identity = is_array($actor) && isset($actor['user']) && is_array($actor['user'])
+      ? $actor['user']
+      : $actor;
+
+    if (!is_array($identity)) {
+      throw new RuntimeException('insertFinanceAuditLog(): actor must be the resolved session user');
+    }
+
+    $actorId = (int) ($identity['id'] ?? 0);
+
+    if ($actorId <= 0) {
+      throw new RuntimeException('insertFinanceAuditLog(): actor id is missing');
+    }
+
+    $role = strtolower(trim((string) ($actor['role'] ?? ($identity['role'] ?? ''))));
+
+    if ($role !== self::ROLE_ADMIN && $role !== self::ROLE_LEADER) {
+      throw new RuntimeException('insertFinanceAuditLog(): actor role must be admin or leader');
+    }
+
+    return ['id' => $actorId, 'role' => $role];
+  }
+
+  /**
+   * Find the audit row a D4 idempotent no-op must report (contract §10.3).
+   *
+   * The latest matching row for `entity_type` + `entity_id` + `action_type` is
+   * returned without writing anything, so a repeated request answers `200`
+   * with a stable, real `data.auditId` instead of a fabricated one.
+   *
+   * @return int|null existing audit id, or `null` when the entity has none
+   */
+  private function findExistingAuditId($entityType, $entityId, $actionType)
+  {
+    $entityId = (int) $entityId;
+
+    if ($entityId <= 0) {
+      return null;
+    }
+
+    $row = $this->fetchOneRow(
+      'SELECT id
+        FROM finance_audit_logs
+        WHERE entity_type = :entity_type
+          AND entity_id = :entity_id
+          AND action_type = :action_type
+        ORDER BY id DESC
+        LIMIT 1',
+      [
+        'entity_type' => $entityType,
+        'entity_id' => $entityId,
+        'action_type' => $actionType,
+      ]
+    );
+
+    return $row === null ? null : (int) $row['id'];
+  }
+
+  // =========================================================================
+  // MUTATION TARGET LOCKS (tasks.md §2.4, contract §10)
+  // =========================================================================
+
+  /**
+   * Lock one obligation (`SELECT ... FOR UPDATE`) before any balance math.
+   *
+   * Needed so two concurrent payments against the same obligation cannot both
+   * pass the remaining-balance check. Must run inside the mutation transaction.
+   *
+   * @param int $obligationId `user_payment_obligations.id`
+   * @return array<string,mixed>|null locked row
+   */
+  private function lockObligation($obligationId)
+  {
+    return $this->lockMutationRow(
+      'SELECT id, user_id, payment_item_id, amount_idr, status, status_note, due_date, created_at, updated_at
+        FROM user_payment_obligations
+        WHERE id = :row_id
+        FOR UPDATE',
+      (int) $obligationId,
+      'lockObligation()'
+    );
+  }
+
+  /**
+   * Lock one pilgrim payment (`SELECT ... FOR UPDATE`).
+   *
+   * @param int $transactionId `payment_transactions.id`
+   * @return array<string,mixed>|null locked row
+   */
+  private function lockJamaahPayment($transactionId)
+  {
+    return $this->lockMutationRow(
+      'SELECT id, obligation_id, user_id, reference_no, amount_idr, currency,
+          original_currency, original_amount, exchange_rate, exchange_rate_date,
+          method, paid_at, status, notes, recorded_by, created_at, updated_at
+        FROM payment_transactions
+        WHERE id = :row_id
+        FOR UPDATE',
+      (int) $transactionId,
+      'lockJamaahPayment()'
+    );
+  }
+
+  /**
+   * Lock one organization cash row (`SELECT ... FOR UPDATE`).
+   *
+   * @param int $transactionId `organization_transactions.id`
+   * @return array<string,mixed>|null locked row
+   */
+  private function lockOrganizationTransaction($transactionId)
+  {
+    return $this->lockMutationRow(
+      'SELECT id, reference_no, zone, type, amount_idr, description, party_name,
+          related_user_id, occurred_at, status, notes, recorded_by, created_at, updated_at
+        FROM organization_transactions
+        WHERE id = :row_id
+        FOR UPDATE',
+      (int) $transactionId,
+      'lockOrganizationTransaction()'
+    );
+  }
+
+  /**
+   * Lock one payment item (`SELECT ... FOR UPDATE`).
+   *
+   * @param int $itemId `payment_items.id`
+   * @return array<string,mixed>|null locked row
+   */
+  private function lockPaymentItem($itemId)
+  {
+    return $this->lockMutationRow(
+      'SELECT id, name, description, category, amount_idr, is_active, created_by, created_at, updated_at
+        FROM payment_items
+        WHERE id = :row_id
+        FOR UPDATE',
+      (int) $itemId,
+      'lockPaymentItem()'
+    );
+  }
+
+  /**
+   * Shared `SELECT ... FOR UPDATE` runner for the four lock helpers.
+   *
+   * A lock outside the mutation transaction would be released immediately, so
+   * the helper refuses to run instead of pretending the row is protected.
+   *
+   * @param string $sql     prepared statement with a `:row_id` placeholder
+   * @param int    $rowId   primary key of the target row
+   * @param string $context short English label for the fail-closed exception
+   * @return array<string,mixed>|null locked row
+   */
+  private function lockMutationRow($sql, $rowId, $context)
+  {
+    $this->requireMutationTransaction($context);
+
+    if ($rowId <= 0) {
+      return null;
+    }
+
+    return $this->fetchOneRow($sql, ['row_id' => $rowId]);
+  }
+
+  /**
+   * Fetch the obligation context a payment mutation needs, in one query.
+   *
+   * Returns the obligation amount, the sum of its `verified` payments, the
+   * stored status plus `status_note`, the owning jamaah id and zone, and the
+   * payment item id / name / category. `paidAmount` counts `verified` rows only
+   * (decision D5) and `status` is the derived contract §9.3 value, so a manual
+   * override survives the calculation.
+   *
+   * Callers must run `lockObligation()` first inside the mutation transaction;
+   * this helper only reads the projection.
+   *
+   * @param int $obligationId `user_payment_obligations.id`
+   * @return array<string,mixed>|null
+   */
+  private function fetchObligationContext($obligationId)
+  {
+    $row = $this->fetchOneRow(
+      'SELECT
+          upo.id AS obligation_id,
+          upo.user_id AS user_id,
+          upo.payment_item_id AS payment_item_id,
+          upo.amount_idr AS amount_idr,
+          upo.status AS status,
+          upo.status_note AS status_note,
+          upo.due_date AS due_date,
+          u.nama_lengkap AS jamaah_name,
+          u.zona AS jamaah_zone,
+          pi.name AS payment_item_name,
+          pi.category AS payment_item_category,
+          COALESCE(paid.verified_amount, 0) AS paid_amount
+        FROM user_payment_obligations upo
+        INNER JOIN users u ON u.id = upo.user_id
+        INNER JOIN payment_items pi ON pi.id = upo.payment_item_id
+        LEFT JOIN (
+          SELECT obligation_id, SUM(amount_idr) AS verified_amount
+          FROM payment_transactions
+          WHERE status = :verified_status
+          GROUP BY obligation_id
+        ) paid ON paid.obligation_id = upo.id
+        WHERE upo.id = :obligation_id
+        LIMIT 1',
+      [
+        'verified_status' => self::PAYMENT_STATUS_VERIFIED,
+        'obligation_id' => (int) $obligationId,
+      ]
+    );
+
+    if ($row === null) {
+      return null;
+    }
+
+    $amount = $this->toIdrInt($row['amount_idr'], 'Obligation context amount');
+    $paidAmount = $this->toIdrInt($row['paid_amount'], 'Obligation context paid amount');
+    $storedStatus = $this->normalizeCanonicalObligationStatus($row['status'] ?? null);
+    $statusNote = $this->nullIfBlank($row['status_note'] ?? null);
+
+    return [
+      'obligationId' => (int) $row['obligation_id'],
+      'userId' => (int) $row['user_id'],
+      'jamaahName' => (string) ($row['jamaah_name'] ?? ''),
+      'jamaahZone' => $this->trimOrNull($row['jamaah_zone'] ?? null),
+      'paymentItemId' => (int) $row['payment_item_id'],
+      'paymentItemName' => (string) ($row['payment_item_name'] ?? ''),
+      'paymentItemCategory' => (string) ($row['payment_item_category'] ?? ''),
+      'amount' => $amount,
+      'paidAmount' => $paidAmount,
+      // 1. remaining balance never goes below zero (contract §9.2)
+      'remainingAmount' => max($amount - $paidAmount, 0),
+      // 2. a stored `paid` plus a note is the D2 override and wins here
+      'status' => $this->normalizeObligationStatus($amount, $paidAmount, $storedStatus, $statusNote),
+      'storedStatus' => $storedStatus,
+      'statusNote' => $statusNote,
+      'dueDate' => $this->formatDateOnly($row['due_date'] ?? null),
+    ];
+  }
+
+  /**
+   * Resolve the zone an organization write must land in (decision D9).
+   *
+   * A leader always writes the session zone and the body `zone` is never read.
+   * An admin targets the validated body zone; when the field is omitted the
+   * supplied fallback (the stored zone of an update) is kept. The result is a
+   * single `A`–`F` value or `null` with the contract §13 `zone` message.
+   *
+   * @param array<string,mixed>  $context      resolved finance context
+   * @param array<string,mixed>  $data         raw request body
+   * @param array<string,string> $errors       first-error collector
+   * @param string|null          $fallbackZone stored zone for an update
+   * @return string|null
+   */
+  private function resolveOrganizationWriteZone(array $context, array $data, &$errors, $fallbackZone = null)
+  {
+    // 1. a leader cannot widen or move the scope through the payload
+    if (($context['role'] ?? null) === self::ROLE_LEADER) {
+      return $context['scope']['zone'];
+    }
+
+    $fallback = $this->normalizeAuditZone($fallbackZone);
+    $rawZone = array_key_exists('zone', $data) ? $data['zone'] : null;
+
+    // 2. a non-scalar value can never name a target zone
+    if ($rawZone !== null && !is_scalar($rawZone)) {
+      $this->collectError($errors, 'zone', self::MSG_ZONE);
+
+      return $fallback;
+    }
+
+    // 3. an admin update without `zone` keeps the stored zone
+    if ($this->trimOrNull($rawZone) === null) {
+      if ($fallback !== null) {
+        return $fallback;
+      }
+
+      $this->collectError($errors, 'zone', self::MSG_ZONE);
+
+      return null;
+    }
+
+    // 4. an admin record needs one concrete zone; `all` is a filter, not a target
+    $zone = $this->normalizeAuditZone($rawZone);
+
+    if ($zone === null) {
+      $this->collectError($errors, 'zone', self::MSG_ZONE);
+
+      return $fallback;
+    }
+
+    return $zone;
   }
 
   // =========================================================================
@@ -1764,6 +2601,22 @@ class AdminLeaderFinanceController
     $statement->execute();
 
     return $statement->fetchAll(PDO::FETCH_ASSOC);
+  }
+
+  /**
+   * Run one read-only statement and return its first row, or `null`.
+   *
+   * Reuses `fetchAllRows()`, so bindings and error handling stay identical for
+   * reads that are known to match at most one row (locks, audit lookups).
+   *
+   * @param array<string,mixed> $params named parameters without the leading colon
+   * @return array<string,mixed>|null
+   */
+  private function fetchOneRow($sql, array $params)
+  {
+    $rows = $this->fetchAllRows($sql, $params);
+
+    return $rows === [] ? null : $rows[0];
   }
 
   /**
