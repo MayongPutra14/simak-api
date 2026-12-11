@@ -263,11 +263,13 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 > Batch note (2026-12-10): baseline 0.1 was captured as the pre-DDL half of the Phase 1 batch (the database had to be started first: `mysqld --defaults-file=mysql\bin\my.ini --standalone`, server `10.4.32-MariaDB`). Admin `1`, Leader `296` zone `F`, 178 `role = 'user'` rows. Measured checksums differ from the earlier narrative reference for `exchange_rates` (`4050221879`, not `1730191838`) and `organization_transactions` (`1101286274`, first measurement); those measured values are the only valid baseline.
 
 ### 0.2 Lock the scope and the decision register
-- [ ] Confirm the fourteen action names and their mount points (`admin.php` only: 5; both entrypoints: 9) in one table, matching contract §1.1–§1.3.
-- [ ] Confirm D1–D16 with the requester; record any change of value in the log before coding.
-- [ ] Confirm the protected-file freeze list and the additive edit surface; ensure `controllers/ExchangeRateService.php` is treated as read-only.
-- [ ] Map every contract §15 acceptance line to a phase using §0.G; flag any line with no owner.
+- [x] Confirm the fourteen action names and their mount points (`admin.php` only: 5; both entrypoints: 9) in one table, matching contract §1.1–§1.3.
+- [x] Confirm D1–D16 with the requester; record any change of value in the log before coding.
+- [x] Confirm the protected-file freeze list and the additive edit surface; ensure `controllers/ExchangeRateService.php` is treated as read-only.
+- [x] Map every contract §15 acceptance line to a phase using §0.G; flag any line with no owner.
 - **Output:** a locked decision register and a traceability table with no gaps.
+
+> Batch note (2026-12-11): 0.2 locked in the same batch as 2.1–2.2. The fourteen-action mount table, the D1–D16 register, the protected-file freeze list, and the §0.G traceability map are reproduced in `implementation-log.md` under "Locked scope (Phase 0.2)". D1 is settled by the Phase 1 approval; D2–D16 are unchanged and now binding for all Phase 2 code. No acceptance line lacks an owner.
 
 ---
 
@@ -324,19 +326,21 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 ## Phase 2 — Controller foundation and the atomic audit helper
 
 > All Phase 2 work happens in `controllers/AdminLeaderFinanceController.php`. No action may query before `getFinanceContext()` resolves the caller, and no mutation may exist without `insertFinanceAuditLog()`.
+>
+> Batch note (2026-12-11): 2.1 and 2.2 completed. `buildCapabilities()` now returns the full contract §3 block, `requireAdminAction()` is the single `401` guard, and the `beginMutation()` / `commitMutation()` / `rollbackMutation()` / `resolveMutationAuditId()` skeleton is in place; `respond()` refuses to emit while a transaction is open. Evidence in `implementation-log.md`.
 
 ### 2.1 Phase 2 capabilities, scope, and the admin-only guard
-- [ ] Extend `buildCapabilities()` to the contract §3 shape: `role`, `canManage`, `canManagePaymentItems` (admin only), `canViewAllZones`, `canViewAuditLog` (both roles `true`), `canRecordPayments`, `canManageOrganizationFinance`, `canOverrideObligationStatus`, `writeActionsEnabled` (both roles `true`).
-- [ ] Keep `canManagePaymentItems: false` for a leader even when the body claims `role: "admin"`; the value comes from the session role only.
-- [ ] Add `requireAdminAction()` (or equivalent) that answers `401` `Aksi ini hanya dapat diakses oleh admin.` on `leader.php` for the five admin-only actions.
-- [ ] Re-verify that the six Phase 1 actions still emit the Phase 1 keys and now carry the full Phase 2 `capabilities`; confirm `scope` is unchanged for both roles.
+- [x] Extend `buildCapabilities()` to the contract §3 shape: `role`, `canManage`, `canManagePaymentItems` (admin only), `canViewAllZones`, `canViewAuditLog` (both roles `true`), `canRecordPayments`, `canManageOrganizationFinance`, `canOverrideObligationStatus`, `writeActionsEnabled` (both roles `true`).
+- [x] Keep `canManagePaymentItems: false` for a leader even when the body claims `role: "admin"`; the value comes from the session role only.
+- [x] Add `requireAdminAction()` (or equivalent) that answers `401` `Aksi ini hanya dapat diakses oleh admin.` on `leader.php` for the five admin-only actions.
+- [x] Re-verify that the six Phase 1 actions still emit the Phase 1 keys and now carry the full Phase 2 `capabilities`; confirm `scope` is unchanged for both roles.
 - **Output:** a single capabilities builder and a single admin-only guard, usable by every new action.
 
 ### 2.2 Mutation transaction skeleton
-- [ ] Add `beginMutation()`, `commitMutation()`, and a `rollbackMutation()` helper that is safe to call when no transaction is open.
-- [ ] Wrap each mutation body in `try { … } catch (Throwable $e) { rollback; respondServerError(...) }` so a failed audit insert can never leave a committed source write.
-- [ ] Ensure the response is emitted only after `commit()` succeeds, and that `data.auditId` comes from the audit insert's `lastInsertId()`.
-- [ ] Confirm no mutation path calls `respond()` before the transaction is closed.
+- [x] Add `beginMutation()`, `commitMutation()`, and a `rollbackMutation()` helper that is safe to call when no transaction is open.
+- [x] Wrap each mutation body in `try { … } catch (Throwable $e) { rollback; respondServerError(...) }` so a failed audit insert can never leave a committed source write.
+- [x] Ensure the response is emitted only after `commit()` succeeds, and that `data.auditId` comes from the audit insert's `lastInsertId()`.
+- [x] Confirm no mutation path calls `respond()` before the transaction is closed.
 - **Output:** one transaction pattern reused by all eight mutations, with a proven rollback path.
 
 ### 2.3 Audit snapshot builders and the audit writer

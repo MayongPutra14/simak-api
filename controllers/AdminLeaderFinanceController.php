@@ -58,7 +58,17 @@
  *   body `zone` / `batch` (contract §3).
  * - Money is a raw JSON integer; timestamps are WIB; nullable values are null.
  *
+ * Phase 0.2 / 2.1 / 2.2 of the Phase 2 plan (tasks.md):
+ * `buildCapabilities()` now returns the full contract §3 block for both roles;
+ * `requireAdminAction()` is the single `401` guard behind the five admin-only
+ * actions; and the `beginMutation()` / `commitMutation()` /
+ * `rollbackMutation()` skeleton owns the one transaction that every mutation
+ * shares with its audit row. `respond()` refuses to emit a payload while a
+ * mutation transaction is still open, so `data.auditId` can only ever come from
+ * a committed audit insert.
+ *
  * Reference: docs/finance-simak/admin-leader/api-contract.md §2–§8
+ *            docs/finance-simak/admin_only/api-contract.md §3, §14.3
  */
 
 require_once __DIR__ . '/../api/auth.php';
@@ -223,11 +233,13 @@ class AdminLeaderFinanceController
   // =========================================================================
 
   private const MSG_VALIDATION = 'Parameter permintaan tidak valid.';
+  private const MSG_SERVER_ERROR = 'Terjadi kesalahan pada server. Silakan coba lagi.';
   private const MSG_SESSION_INVALID = 'Sesi login tidak valid, silakan login kembali.';
   private const MSG_ADMIN_ONLY = 'Endpoint ini hanya dapat diakses oleh admin.';
   private const MSG_LEADER_ONLY = 'Endpoint ini hanya dapat diakses oleh leader.';
   private const MSG_LEADER_NO_ZONE = 'Akun leader belum memiliki zona yang ditetapkan. Hubungi admin.';
   private const MSG_CROSS_ZONE = 'Anda tidak memiliki akses ke data di luar zona Anda.';
+  private const MSG_ADMIN_ACTION_ONLY = 'Aksi ini hanya dapat diakses oleh admin.';
 
   private const MSG_SEARCH_TEXT = 'search harus berupa teks.';
   private const MSG_SEARCH_LENGTH = 'search maksimal 100 karakter.';
@@ -754,6 +766,9 @@ class AdminLeaderFinanceController
    */
   private function respond($statusCode, $statusText, $message, $data = null, $errors = null)
   {
+    // 0. a payload emitted mid-transaction would describe writes that never commit
+    $this->rejectResponseInsideMutation();
+
     http_response_code($statusCode);
 
     $payload = [
@@ -772,6 +787,29 @@ class AdminLeaderFinanceController
   }
 
   /**
+   * Fail closed when a response is attempted while a mutation transaction is
+   * still open. `respond()` exits, so a forgotten `commitMutation()` would
+   * otherwise emit data PDO discards on destruct.
+   */
+  private function rejectResponseInsideMutation()
+  {
+    if (!$this->conn->inTransaction()) {
+      return;
+    }
+
+    // 1. discard the uncommitted source write and audit row, then answer 500
+    $this->conn->rollBack();
+    error_log('Admin/leader finance response emitted with an open mutation transaction; rolled back.');
+
+    http_response_code(500);
+    echo json_encode([
+      'status' => 'error',
+      'message' => self::MSG_SERVER_ERROR,
+    ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit();
+  }
+
+  /**
    * Log the real cause and answer with the generic Indonesian 500 envelope.
    * Callers pass a short English context label, never raw SQL or user input.
    */
@@ -779,7 +817,78 @@ class AdminLeaderFinanceController
   {
     error_log($context . ': ' . $exception->getMessage());
 
-    $this->respond(500, 'error', 'Terjadi kesalahan pada server. Silakan coba lagi.');
+    $this->respond(500, 'error', self::MSG_SERVER_ERROR);
+  }
+
+  // =========================================================================
+  // MUTATION TRANSACTION SKELETON (tasks.md §2.2)
+  // =========================================================================
+
+  /**
+   * Open the single transaction that owns one mutation.
+   *
+   * The source write and exactly one audit row commit together or not at all
+   * (contract §14.3). `SET time_zone` runs first so every `NOW()` and the
+   * audit `created_at` are persisted in WIB (D16).
+   */
+  private function beginMutation()
+  {
+    // 1. pin the session before any timestamp is persisted
+    $this->prepareFinanceSession();
+
+    // 2. a nested transaction would let an outer commit publish half a mutation
+    if ($this->conn->inTransaction()) {
+      throw new RuntimeException('beginMutation() called while a transaction is already open');
+    }
+
+    $this->conn->beginTransaction();
+  }
+
+  /**
+   * Commit the mutation after the source write and the audit insert succeeded.
+   * `respond()` must only run after this returns; `respond()` also refuses to
+   * emit anything while a transaction is still open.
+   */
+  private function commitMutation()
+  {
+    if (!$this->conn->inTransaction()) {
+      throw new RuntimeException('commitMutation() called without an open transaction');
+    }
+
+    // 1. the audit row and the source write leave the transaction together
+    $this->conn->commit();
+  }
+
+  /**
+   * Roll back the mutation. Safe to call when no transaction is open, so every
+   * `catch (Throwable $e)` block can unconditionally run it before answering.
+   */
+  private function rollbackMutation()
+  {
+    if ($this->conn->inTransaction()) {
+      $this->conn->rollBack();
+    }
+  }
+
+  /**
+   * Read the id of the audit row that was just inserted (contract §8.4, §10).
+   *
+   * `data.auditId` is always this value, captured after the audit `INSERT` and
+   * before `commitMutation()`. A non-positive id means the insert did not
+   * happen, so the caller fails and rolls back instead of fabricating one.
+   *
+   * @param string $context short English label for the error log
+   * @return int committed audit row id
+   */
+  private function resolveMutationAuditId($context)
+  {
+    $auditId = (int) $this->conn->lastInsertId();
+
+    if ($auditId <= 0) {
+      throw new RuntimeException($context . ': audit insert returned no row id');
+    }
+
+    return $auditId;
   }
 
   // =========================================================================
@@ -872,13 +981,16 @@ class AdminLeaderFinanceController
   // =========================================================================
 
   /**
-   * Build the contract §6.1 `capabilities` block.
+   * Build the Phase 2 contract §3 `capabilities` block.
    *
-   * `canManage` describes role entitlement only. `writeActionsEnabled` stays
-   * `false` for both roles in this phase, so the shared UI hides deferred
-   * write buttons even for an admin.
+   * Values come from the entrypoint-resolved role, which is derived from the
+   * session account, so a body `role: "admin"` can never raise a leader's flags
+   * (contract §3.1). `writeActionsEnabled` is `true` for both roles because the
+   * eight shared mutations ship in Phase 2; `canManagePaymentItems` stays an
+   * admin-only entitlement and is re-checked by `requireAdminAction()` before
+   * any payment-item write.
    *
-   * @return array{role:string,canManage:bool,canViewAllZones:bool,canViewAuditLog:bool,writeActionsEnabled:bool}
+   * @return array{role:string,canManage:bool,canManagePaymentItems:bool,canViewAllZones:bool,canViewAuditLog:bool,canRecordPayments:bool,canManageOrganizationFinance:bool,canOverrideObligationStatus:bool,writeActionsEnabled:bool}
    */
   private function buildCapabilities($role)
   {
@@ -887,10 +999,35 @@ class AdminLeaderFinanceController
     return [
       'role' => $role,
       'canManage' => $isAdmin,
+      'canManagePaymentItems' => $isAdmin,
       'canViewAllZones' => $isAdmin,
-      'canViewAuditLog' => $isAdmin,
-      'writeActionsEnabled' => false,
+      // 1. both roles may read the audit trail; a leader is narrowed to the session zone
+      'canViewAuditLog' => true,
+      // 2. both roles own the shared mutations, each still guarded per target
+      'canRecordPayments' => true,
+      'canManageOrganizationFinance' => true,
+      'canOverrideObligationStatus' => true,
+      'writeActionsEnabled' => true,
     ];
+  }
+
+  /**
+   * Reject a leader for the five admin-only actions (contract §1.3, §2).
+   *
+   * Must run after `getFinanceContext()` and before any payload field is read
+   * or any query runs. Answering here is what makes the five actions return the
+   * contract §13 `401` on `leader.php` instead of the legacy `404`.
+   *
+   * @param array<string,mixed> $context resolved finance context
+   */
+  private function requireAdminAction(array $context)
+  {
+    // 1. only an admin session may write payment items or read the Holy Land report
+    if (($context['role'] ?? null) === self::ROLE_ADMIN) {
+      return;
+    }
+
+    $this->respond(401, 'failed', self::MSG_ADMIN_ACTION_ONLY);
   }
 
   /**

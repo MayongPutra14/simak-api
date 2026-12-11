@@ -2,7 +2,7 @@
 
 **Purpose:** chronological, technical record of the PHP backend work for the fourteen Phase 2 finance actions: five admin-only actions, eight role-scoped mutations shared with Leader, and one shared audit-log read. This file is the raw material for the Frontend API reference, so every entry must keep exact action names, request fields, defaults, response keys, ordering rules, Indonesian error copy, audit snapshot keys, and verification evidence.
 
-**Status:** Phase 1 complete (2026-12-10). `finance_audit_logs` was approved, appended to `database/migrations.sql`, mirrored into `database/schema.sql`, applied to the local `simak_db`, and verified additive: all 11 protected tables keep their exact baseline checksums, 12 tables / 10 FKs, 0 audit rows. No `.php` file changed. Phases 2–10 are not started.
+**Status:** Phase 0.2 and Phase 2.1–2.2 complete (2026-12-11). `finance_audit_logs` exists locally (0 rows), the full Phase 2 `capabilities` block ships on every `200`, `requireAdminAction()` answers the contract `401`, and the shared mutation transaction skeleton is in place with a proven rollback path. No protected table, entrypoint, or frozen controller changed. Phases 2.3–2.6 are next.
 
 **Contract:** `docs/finance-simak/admin_only/api-contract.md` (§1–§16)
 **Task plan:** `docs/finance-simak/admin_only/tasks.md` (Phases 0–10)
@@ -55,9 +55,9 @@
 
 | Phase | Sub-phases | Status |
 | ----- | ---------- | ------ |
-| 0 — Pre-flight and decision lock | 0.1–0.2 | 0.1 complete (baseline frozen 2026-12-10, pre-DDL). 0.2 partially locked: D1 confirmed by the DDL approval; D2–D16 remain to be re-confirmed before Phase 2 code |
+| 0 — Pre-flight and decision lock | 0.1–0.2 | **Complete 2026-12-11.** Baseline frozen (0.1), D1–D16 + mount table + freeze list + §0.G locked (0.2) |
 | 1 — Database audit and DDL confirmation | 1.1–1.6 | **Complete 2026-12-10.** 1.2 approved, DDL appended/applied, 11 protected checksums unchanged |
-| 2 — Controller foundation and atomic audit helper | 2.1–2.6 | Not started |
+| 2 — Controller foundation and atomic audit helper | 2.1–2.6 | 2.1–2.2 **complete 2026-12-11** (capabilities, admin guard, transaction skeleton). 2.3–2.6 not started |
 | 3 — Admin-only payment item endpoints | 3.1–3.5 | Not started |
 | 4 — Admin-only Holy Land payment report | 4.1–4.3 | Not started |
 | 5 — Shared pilgrim payment and obligation mutations | 5.1–5.5 | Not started |
@@ -247,6 +247,99 @@ The same message restated the hard constraint used throughout this batch: zero `
 
 ---
 
+## Locked scope (Phase 0.2)
+
+Locked 2026-12-11, before the first Phase 2 controller line was written. Every later sub-phase reads this block instead of re-deriving scope.
+
+### Fourteen Phase 2 actions and mount points
+
+Five actions exist on `admin.php` only and answer `401` `Aksi ini hanya dapat diakses oleh admin.` on `leader.php`; nine are shared and run on both entrypoints. The six Phase 1 reads (`get_finance_overview`, `get_jamaah_payment_summary`, `get_jamaah_payment_detail`, `get_organization_finance`, `get_zone_finance_summary`, `get_finance_transaction_history`) are already mounted on both and are not part of this table.
+
+| Action | `admin.php` | `leader.php` | Leader restriction |
+| ------ | ----------- | ------------ | ------------------ |
+| `get_payment_items` | yes | route present, `401` | admin-only |
+| `create_payment_item` | yes | route present, `401` | admin-only |
+| `update_payment_item` | yes | route present, `401` | admin-only |
+| `set_payment_item_active` | yes | route present, `401` | admin-only |
+| `get_holy_land_payment_report` | yes | route present, `401` | admin-only |
+| `record_jamaah_payment` | any zone | own zone | obligation owner must be in the session zone |
+| `update_jamaah_payment` | any zone | own zone | same |
+| `verify_jamaah_payment` | any zone | own zone | same |
+| `reject_jamaah_payment` | any zone | own zone | same |
+| `override_obligation_status` | any zone | own zone | same |
+| `record_organization_transaction` | any zone | own zone | body `zone` ignored; session zone inserted |
+| `update_organization_transaction` | any zone | own zone | row must be in the session zone |
+| `void_organization_transaction` | any zone | own zone | row must be in the session zone |
+| `get_finance_audit_logs` | all zones + Global | session zone | Global rows invisible; `zone: "global"` → `400` |
+
+Count check: 5 admin-only + 8 shared mutations + 1 shared read = 14.
+
+### Decision register D1–D16 (locked)
+
+| # | Decision | Locked value |
+| - | -------- | ------------ |
+| D1 | Audit table gate | `finance_audit_logs` exactly as contract §14.2. Approved 2026-12-10; no other additive object in Phase 2 |
+| D2 | `actor_id` signedness | `INT UNSIGNED NOT NULL`, **no FK** on purpose, so deleting a user can never delete or block audit history |
+| D3 | Mutation boundary | `beginTransaction()` → `SELECT … FOR UPDATE` → source write → audit `INSERT` → `commit()`; any `Throwable` rolls back both, `data.auditId` = audit insert `lastInsertId()` |
+| D4 | Idempotent no-op `auditId` | No new row; return the latest existing audit id for that entity + `actionType`. A first-ever no-op on legacy data writes one row so `auditId` is never fabricated |
+| D5 | Canonical status in snapshots | `verified`→`posted`, `posted`→`posted`, raw `pending`→`pending`, `rejected`/`void`→`cancelled`; `corrected` derived only when a `correct` audit row exists |
+| D6 | FX freeze semantics | `ExchangeRateService::getSnapshot()` newest verified `SAR`→`IDR`; persist `rate`/`rateDate` as `exchange_rate`/`exchange_rate_date`; no back-dating, no service change, no hardcoded fallback |
+| D7 | Missing rate | `null` snapshot → `400` `errors.exchangeRate`, zero writes, zero audit rows |
+| D8 | Reference numbers | `TRX-YYYYMMDD-NNNN` / `ORG-YYYYMMDD-NNNN`, WIB date, per-day zero-padded sequence computed inside the mutation transaction, unique-key retry max 3 |
+| D9 | Zone authority | Leader zone from session only; organization rows forced to session zone; jamaah rows resolve `users.zona`; admin may target any zone; body `zone` is a filter, never identity |
+| D10 | Bulk assignment set | Every `users` row with `role = 'user'`; `amount_idr` = item amount snapshot; `status = 'unpaid'`; `due_date = NULL`; `ON DUPLICATE KEY UPDATE id = id` |
+| D11 | Item update isolation | `update_payment_item` touches `payment_items` only; `obligationImpact.updatedCount = 0`, `preservedCount = COUNT(*)` of that item's obligations |
+| D12 | Holy Land single-source reads | `payment_transactions → user_payment_obligations → payment_items` filtered by `pi.category = 'holy_land_payment'`; obligations from their own join; summary/breakdown from separate aggregates; no report table, no duplicated row |
+| D13 | Audit `zone` snapshot | Jamaah entities → jamaah's current `users.zona`; organization entities → transaction `zone`; `payment_item` → `NULL` (Global) |
+| D14 | `changedKeys` derivation | Compare snapshots key by key in §14.3 canonical order, loose compare, keep differences; `[]` on create and on a no-op correction; never stored |
+| D15 | Error precedence | session/role → scope → target id existence → enums → numeric amounts → text lengths → dates; `collectError()` keeps the first offender only |
+| D16 | WIB persistence | `SET time_zone = '+07:00'` once per request via `prepareFinanceSession()`; audit `created_at` written by SQL `NOW()` under that session |
+
+No value changed during 0.2. D1 is settled by the Phase 1 approval; D2–D16 are unchanged from the task plan.
+
+### Protected-file freeze list and additive edit surface
+
+| Kind | Objects | Rule |
+| ---- | ------- | ---- |
+| Frozen files | `api/user.php`, `api/auth.php`, `controllers/JamaahFinanceController.php`, `controllers/UserController.php`, `controllers/AdminController.php`, `controllers/LeaderController.php`, `controllers/AttendanceRecapService.php`, `controllers/ExchangeRateService.php` | Byte-identical unless a separate explicit approval says otherwise |
+| Entrypoints (Phase 8 only) | `api/admin.php`, `api/leader.php` | Additive `case` blocks only; CORS, logger, payload parsing, `$_GET['action']` precedence, every existing `case`, and the legacy `default` 404 stay byte-identical |
+| Controller (Phase 2–7) | `controllers/AdminLeaderFinanceController.php` | Additive only; no Phase 1 behaviour rewritten |
+| SQL (Phase 1, closed) | `database/migrations.sql`, `database/schema.sql` | Already applied; no further DDL without a new approval |
+
+`controllers/ExchangeRateService.php` is read-only: Phase 2 calls `getSnapshot()` and never writes `exchange_rates`.
+
+### §0.G acceptance traceability (no gaps)
+
+| Contract §15 item | Proven in |
+| ----------------- | --------- |
+| Transport, JSON-only body, no query string, no `Authorization` | 8.1, 8.3, 9.2 |
+| Role and zone from the session only | 2.1, 2.4, 9.2, 9.3 |
+| Admin-only `401` on `leader.php`, cross-zone `401` | 2.1, 8.2, 9.3 |
+| Full Phase 2 `capabilities` on every `200`; `scope` reflects server state | 2.1, 9.2, 9.3 |
+| Every mutation returns `auditId` and writes one audit row atomically | 2.2, 2.3, 9.4 |
+| `create_payment_item` bulk assignment is atomic | 3.2, 9.4 |
+| `update_payment_item` preserves obligations and transactions | 3.3, 9.6 |
+| `set_payment_item_active` deletes nothing and backfills nothing | 3.4, 9.6 |
+| Holy Land report reuses existing rows without duplication | 4.1–4.3 |
+| Report summary/breakdown unfiltered; tables filtered; dates only on transactions | 4.2, 4.3 |
+| `record` inserts `pending`; `verify` makes money count; `reject` deletes nothing | 5.1, 5.4, 9.5 |
+| SAR uses `ExchangeRateService`, freezes all FX fields | 5.2, 9.5 |
+| Missing rate → `400` `errors.exchangeRate`, no write | 2.5, 5.2, 9.4 |
+| Overpayment rejected; obligation locked during calculation | 2.4, 2.5, 5.1, 9.4 |
+| `override_obligation_status` requires `statusNote`, never rewrites amounts | 5.5, 9.5 |
+| Organization record/correct/void keep domains separate; void deletes nothing | 6.1–6.3, 9.5 |
+| `corrected` / `cancelled` / effective-money precedence | 2.3, 9.5 |
+| Audit snapshots use raw JSON + canonical keys; `changedKeys` derived | 2.3, 7.2 |
+| Admin audit sees all zones + Global; Leader sees only the session zone | 7.1, 9.3 |
+| Types: integer money, `+07:00`, `YYYY-MM-DD`, empty scalars `null` | 2.5, 9.1, 9.7 |
+| `400` one key with exact copy; `500` leaks nothing | 2.6, 9.7 |
+| No DDL on the six legacy or five finance tables | 1.2, 1.6, 9.6 |
+| `finance_audit_logs` created only after explicit approval | 1.2 |
+
+Every §15 line has an owner. Nothing is unmapped.
+
+---
+
 ## Distillation map (log → Frontend API reference)
 
 | Reference section | Source entries in this log |
@@ -433,3 +526,118 @@ Behavioural insert tests were run on the imported clone `simak_schema_verify`, n
 2. Phase 2.1 — Phase 2 `capabilities`, the admin-only `401` guard, and the `scope` regression check on the six Phase 1 read actions.
 3. Phase 2.2–2.3 — `beginMutation()`/`commitMutation()`/`rollbackMutation()` and the single `insertFinanceAuditLog()` writer; the first audit row is written only there.
 4. Production rollout still needs the `finance_audit_logs` block from `database/migrations.sql` applied by hand under the same approval; no `.php` deployment is implied by this batch.
+
+---
+
+## Phase 0.2 + 2.1–2.2 — Scope lock, Phase 2 capabilities, admin guard, transaction skeleton
+
+**Date:** 2026-12-11
+**Runtime:** PHP `8.2.12` CLI for `php -l` and the throwaway probes; MariaDB `10.4.32-MariaDB`, database `simak_db` (read-only in this batch).
+**Scope:** `controllers/AdminLeaderFinanceController.php` plus the two tracking docs. No schema change, no entrypoint change, no protected file change, no write to `simak_db`.
+
+### Files touched
+
+| File | Change |
+| ---- | ------ |
+| `controllers/AdminLeaderFinanceController.php` | `+145 / -8`: `buildCapabilities()` expanded to contract §3, `requireAdminAction()` added, `MSG_ADMIN_ACTION_ONLY` + `MSG_SERVER_ERROR` constants, mutation transaction section (`beginMutation()`, `commitMutation()`, `rollbackMutation()`, `resolveMutationAuditId()`), `rejectResponseInsideMutation()` wired into `respond()` |
+| `docs/finance-simak/admin_only/tasks.md` | 0.2 and 2.1–2.2 checked off, batch notes added |
+| `docs/finance-simak/admin_only/implementation-log.md` | "Locked scope (Phase 0.2)" section, progress board, this entry |
+
+### What changed
+
+- **0.2 locked.** Reproduced in the "Locked scope (Phase 0.2)" section above: the fourteen-action mount table (5 admin-only / 8 shared mutations / 1 shared read), the D1–D16 register with no value changed, the eight-file freeze list plus the additive edit surface, and the §0.G traceability map with every contract §15 line owned. `ExchangeRateService.php` stays read-only.
+- **2.1 capabilities.** `buildCapabilities($role)` now returns the nine contract §3 keys in contract order. Admin: `canManage`, `canManagePaymentItems`, `canViewAllZones` `true`. Leader: the same three `false`, and `canViewAuditLog`, `canRecordPayments`, `canManageOrganizationFinance`, `canOverrideObligationStatus`, `writeActionsEnabled` `true` for both roles. The role comes from `resolveEntrypointRole()` (entrypoint file name) cross-checked against the session account by `requireSessionRole()`, so a body `role: "admin"` cannot raise a leader's flags — proven below.
+- **2.1 admin guard.** `requireAdminAction(array $context)` returns silently for `role: "admin"` and otherwise answers `401` with `Aksi ini hanya dapat diakses oleh admin.` (`MSG_ADMIN_ACTION_ONLY`, contract §13 verbatim). It is the single guard the five admin-only actions call after `getFinanceContext()` and before any payload field or query.
+- **2.2 transaction skeleton.** `beginMutation()` calls `prepareFinanceSession()` (so `SET time_zone = '+07:00'` is active before any timestamp), refuses to nest, then `beginTransaction()`. `commitMutation()` refuses to run without an open transaction and is the only commit point. `rollbackMutation()` is a no-op when no transaction is open, so `catch (Throwable $e)` blocks can call it unconditionally. `resolveMutationAuditId($context)` returns `(int) lastInsertId()` and throws when the value is not positive, so `data.auditId` can never be fabricated.
+- **2.2 response ordering.** `respond()` now runs `rejectResponseInsideMutation()` first: if a transaction is still open it rolls back, logs the fault, answers the generic `500` (`MSG_SERVER_ERROR`) and exits. A `200` can therefore only describe committed data; the guard is inert for read actions, which never open a transaction. `respondServerError()` now reuses `MSG_SERVER_ERROR` (same string as before).
+- No Phase 1 action body was touched. `scope`, ordering, defaults, and every other payload key are unchanged; only `data.capabilities` grew, which is the Phase 2 contract.
+
+### Contract checks
+
+| Rule | Expected | Actual |
+| ---- | -------- | ------ |
+| `capabilities` on every `200` | full nine-key block | present on all 11 successful probe calls (6 actions × roles that return data) |
+| Admin capabilities | §3 admin block | exact match, key order included |
+| Leader capabilities | §3 leader block | exact match, `canManagePaymentItems: false` |
+| Leader claiming `role: "admin"` in body | still `canManagePaymentItems: false` | confirmed |
+| `canViewAuditLog` | `true` for both roles | `true` / `true` |
+| `writeActionsEnabled` | `true` for both roles | `true` / `true` |
+| Admin-only guard on leader | `401` `Aksi ini hanya dapat diakses oleh admin.` | exact message, HTTP 401 |
+| Admin-only guard for admin | allowed | returned without output, no status code set |
+| `scope` unchanged | Phase 1 shape | admin `D/all/false/false`; leader body `zone D` ignored → `F/all/true/false` |
+| `data.auditId` source | `lastInsertId()` of the audit insert | `resolveMutationAuditId()` returns the insert id; throws on `0` |
+| Response before commit | impossible | `respond()` rolls back and answers `500` |
+
+### Verification
+
+**Toolchain**
+
+| Check | Expected | Actual |
+| ----- | -------- | ------ |
+| `php -l controllers/AdminLeaderFinanceController.php` | no syntax errors | `No syntax errors detected` |
+
+**Phase 1 regression (6 actions × 2 entrypoints, before → after)**
+
+Payloads were captured before the edit and compared after, with `data.capabilities` removed from both sides so any other drift would surface.
+
+| Entrypoint | Action | Status before → after | Non-capabilities payload | Capabilities |
+| ---------- | ------ | --------------------- | ------------------------ | ------------ |
+| `admin.php` | `get_finance_overview` | 200 → 200 | identical | §3 admin |
+| `admin.php` | `get_organization_finance` | 200 → 200 | identical | §3 admin |
+| `admin.php` | `get_jamaah_payment_summary` | 200 → 200 | identical | §3 admin |
+| `admin.php` | `get_jamaah_payment_detail` | 200 → 200 | identical | §3 admin |
+| `admin.php` | `get_zone_finance_summary` | 200 → 200 | identical | §3 admin |
+| `admin.php` | `get_finance_transaction_history` | 200 → 200 | identical | §3 admin |
+| `leader.php` | `get_finance_overview` | 200 → 200 | identical | §3 leader |
+| `leader.php` | `get_organization_finance` | 200 → 200 | identical | §3 leader |
+| `leader.php` | `get_jamaah_payment_summary` | 200 → 200 | identical | §3 leader |
+| `leader.php` | `get_jamaah_payment_detail` | 401 → 401 | identical (`MSG_CROSS_ZONE`) | n/a |
+| `leader.php` | `get_zone_finance_summary` | 200 → 200 | identical | §3 leader |
+| `leader.php` | `get_finance_transaction_history` | 200 → 200 | identical | §3 leader |
+
+Verdict: `0 differences outside capabilities`.
+
+**Guard matrix**
+
+| Caller | Call | Result |
+| ------ | ---- | ------ |
+| Admin session, `admin.php` | `requireAdminAction($context)` | allowed (no output, no status) |
+| Leader session, `leader.php` | `requireAdminAction($context)` | `401` `{"status":"failed","message":"Aksi ini hanya dapat diakses oleh admin."}` |
+| No session, `admin.php` | `getFinanceContext()` | `401` `Sesi login tidak valid, silakan login kembali.` (guard not reached) |
+
+**Transaction skeleton (throwaway database `simak_probe_p22`, dropped afterwards; `simak_db` never written)**
+
+| Check | Expected | Actual |
+| ----- | -------- | ------ |
+| `rollbackMutation()` with no transaction | silent | silent, no exception |
+| `beginMutation()` | transaction open | `inTransaction = true` |
+| `resolveMutationAuditId()` after an insert | positive id | `1` |
+| source write + audit write + `rollbackMutation()` | both rows gone | `source=0 audit=0`, `inTransaction = false` |
+| source write + audit write + `commitMutation()` | both rows kept | `source=1 audit=1`, `inTransaction = false`, `auditId = 2` |
+| `resolveMutationAuditId()` with no insert | fail closed | `RuntimeException: … audit insert returned no row id` |
+| `commitMutation()` with no transaction | fail closed | `RuntimeException: commitMutation() called without an open transaction` |
+| `respond()` while a transaction is open | no `200`; rollback + `500` | `500` `{"status":"error","message":"Terjadi kesalahan pada server. Silakan coba lagi."}`, post-state `source=0 audit=0` |
+
+**Isolation**
+
+| Check | Expected | Actual |
+| ----- | -------- | ------ |
+| 11 protected table checksums | unchanged from 0.1 baseline | all 11 identical |
+| `finance_audit_logs` | 0 rows, `AUTO_INCREMENT = 1` | 0 / 1 |
+| Scratch databases after the probes | none | `simak_probe_p22` dropped, no `simak_probe%` left |
+| `git diff --name-only` | controller + docs only | `controllers/AdminLeaderFinanceController.php`, both docs |
+| Protected files | no diff | `git diff --quiet` clean for `api/admin.php`, `api/leader.php`, `api/user.php`, `api/auth.php`, and all six frozen controllers |
+
+### State after this batch
+
+- `controllers/AdminLeaderFinanceController.php`: `+145 / -8`. Phase 2 `capabilities`, `requireAdminAction()`, the four transaction helpers, and the response guard exist and are proven; no Phase 1 behaviour changed apart from the intended capabilities expansion.
+- No entrypoint is wired yet, so the fourteen new actions still fall through to the legacy `404` until Phase 8; the guard and helpers are reachable only after 8.1–8.2.
+- `simak_db` unchanged: 11 protected tables byte-identical, `finance_audit_logs` empty at `AUTO_INCREMENT = 1`. No audit row was written: no mutation exists yet.
+- Temporary probes lived outside the repository and were deleted.
+
+### Open items
+
+1. Phase 2.3 — `build*Snapshot()`, `resolveCanonicalStatus()`, `resolveAuditReferenceNo()`, `resolveAuditZone()`, `insertFinanceAuditLog()`, `findExistingAuditId()`.
+2. Phase 2.4 — the `SELECT … FOR UPDATE` lock helpers, `fetchObligationContext()`, and the organization write-zone resolver.
+3. Phase 2.5 / 2.6 — the FX gateway and reference-number generators, then the Phase 2 validators and the D15 precedence table.
+4. Phase 8 remains the first point where `api/admin.php` / `api/leader.php` change, and it stays additions-only.
