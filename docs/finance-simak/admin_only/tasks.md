@@ -422,17 +422,19 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 
 ## Phase 4 — Admin-only Holy Land payment report
 
+> Batch note (2026-12-12): 4.1 and 4.2 completed. `getHolyLandPaymentReport()` is in `controllers/AdminLeaderFinanceController.php` behind `getFinanceContext()` + `requireAdminAction()`; the unfiltered `summary` / `statusBreakdown` come from one verified-only obligation aggregate, `transactions` follow every filter including the date range, `obligations` follow the same filters except dates, and both tables paginate independently with `totalPages = 0` on an empty result. Evidence in `implementation-log.md`.
+
 ### 4.1 Report aggregates
-- [ ] Implement `getHolyLandPaymentReport($data)` with `searchJamaah`, `searchItem`, `zone`, `status`, `startDate`, `endDate`, `page`, `perPage`, `obligationPage`, `obligationPerPage`.
-- [ ] Build `summary` (`totalObligation`, `totalPaid`, `totalOutstanding`, `paidPercentage`, `jamaahCount`, `transactionCount`) from verified-only money and regardless of filters.
-- [ ] Build `statusBreakdown` over obligations (not transactions) with `round(count / totalObligations * 100, 1)` and `0` when empty.
+- [x] Implement `getHolyLandPaymentReport($data)` with `searchJamaah`, `searchItem`, `zone`, `status`, `startDate`, `endDate`, `page`, `perPage`, `obligationPage`, `obligationPerPage`.
+- [x] Build `summary` (`totalObligation`, `totalPaid`, `totalOutstanding`, `paidPercentage`, `jamaahCount`, `transactionCount`) from verified-only money and regardless of filters.
+- [x] Build `statusBreakdown` over obligations (not transactions) with `round(count / totalObligations * 100, 1)` and `0` when empty.
 - **Output:** contract §9.1 summary/breakdown blocks that reconcile with raw SQL.
 
 ### 4.2 Transaction and obligation blocks
-- [ ] Build `transactions` from `payment_transactions → user_payment_obligations → payment_items` with `pi.category = 'holy_land_payment'`; one row per `pt.id`, `paid_at DESC, id DESC`; dates apply here only.
-- [ ] Build `obligations` from `user_payment_obligations → payment_items → users`; `jamaah.fullName ASC, obligationId ASC`; `searchJamaah`, `searchItem`, `zone`, `status` apply; dates do not.
-- [ ] Emit `status` as the owning obligation status and `paymentStatus` as the D5 display status; include inactive items.
-- [ ] Compute both paginations independently with `totalPages = 0` on an empty result.
+- [x] Build `transactions` from `payment_transactions → user_payment_obligations → payment_items` with `pi.category = 'holy_land_payment'`; one row per `pt.id`, `paid_at DESC, id DESC`; dates apply here only.
+- [x] Build `obligations` from `user_payment_obligations → payment_items → users`; `jamaah.fullName ASC, obligationId ASC`; `searchJamaah`, `searchItem`, `zone`, `status` apply; dates do not.
+- [x] Emit `status` as the owning obligation status and `paymentStatus` as the D5 display status; include inactive items.
+- [x] Compute both paginations independently with `totalPages = 0` on an empty result.
 - **Output:** contract §9.1 `transactions` / `obligations` blocks with no duplicated row between sections.
 
 ### 4.3 No-double-count and reconciliation proof

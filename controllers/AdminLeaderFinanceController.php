@@ -89,6 +89,11 @@
  * the item, bulk-assigns every `role = 'user'` obligation, and writes the
  * `ITM-%04d` create audit row in one transaction.
  *
+ * Phase 4.1 / 4.2 (tasks.md §4.1, §4.2, contract §9.1): the admin-only Holy Land
+ * payment report. `getHolyLandPaymentReport()` serves unfiltered cards and the
+ * obligation status breakdown, then a filtered transaction page and a filtered
+ * obligation page with independent pagination.
+ *
  * Reference: docs/finance-simak/admin-leader/api-contract.md §2–§8
  *            docs/finance-simak/admin_only/api-contract.md §3, §5, §10, §13, §14.3
  */
@@ -1438,6 +1443,127 @@ class AdminLeaderFinanceController
     } catch (Throwable $e) {
       $this->rollbackMutation();
       $this->respondServerError('Failed to change the payment item state', $e);
+    }
+  }
+
+  // =========================================================================
+  // HOLY LAND PAYMENT REPORT ACTION (tasks.md §4.1–§4.2, contract §9.1)
+  // =========================================================================
+
+  /**
+   * Build the design 02 Holy Land Payment report (contract §9.1).
+   *
+   * It is a filtered read of the existing `payment_transactions` /
+   * `user_payment_obligations` rows, never a report table and never a second
+   * copy (FR-44–FR-46, BR-12). The page is Global and admin-only, so body
+   * `zone` is a data filter and the emitted `scope` always stays unlocked.
+   *
+   * `summary` and `statusBreakdown` ignore every filter (D12). `transactions`
+   * follow all filters including `startDate` / `endDate`; `obligations` follow
+   * the same filters except the date range (tasks §0.E rule 10). Each table has
+   * its own pagination and both stay stable on an empty result.
+   */
+  public function getHolyLandPaymentReport($data)
+  {
+    // 0. a missing body must behave like an empty one, never a type error
+    $data = is_array($data) ? $data : [];
+
+    // 1. resolve the caller, then reject a leader before any payload field is read
+    $errors = [];
+    $context = $this->getFinanceContext([], $errors);
+    $this->requireAdminAction($context);
+
+    // 2. the report has no locked scope: zone narrows the tables, not the caller
+    $scope = [
+      'zone' => self::FILTER_ALL,
+      'batch' => self::FILTER_ALL,
+      'zoneLocked' => false,
+      'batchLocked' => false,
+    ];
+
+    // 3. validate the filters in D15 order: scope, enums, pagination, text, dates
+    $zone = $this->validateZone($data, $errors);
+    $status = $this->validateHolyLandStatus($data, $errors);
+    $pagination = $this->validatePaymentItemPagination($data, $errors);
+    $obligationPagination = $this->validateObligationPagination($data, $errors);
+    $searchJamaah = $this->validateSearchJamaah($data, $errors);
+    $searchItem = $this->validateSearchItem($data, $errors);
+    $startDate = $this->validateIsoDate($data, 'startDate', self::MSG_START_DATE, $errors);
+    $endDate = $this->validateIsoDate($data, 'endDate', self::MSG_END_DATE, $errors);
+    $this->validateDateRange($startDate, $endDate, $errors);
+    $this->assertValidInput($errors);
+
+    try {
+      // 4. pin the connection to WIB before any timestamp is formatted
+      $this->prepareFinanceSession();
+
+      // 5. the cards and the breakdown never move with the filters (D12)
+      $aggregates = $this->fetchHolyLandAggregates();
+
+      $filters = [
+        'searchJamaah' => $searchJamaah,
+        'searchItem' => $searchItem,
+        'zone' => $zone,
+        'status' => $status,
+      ];
+      $dateBounds = $this->resolveDateRangeBounds($startDate, $endDate);
+
+      // 6. transactions follow every filter, the date range included
+      $transactionTotal = $this->countHolyLandTransactions($filters, $dateBounds);
+      $transactionPages = $transactionTotal > 0
+        ? (int) ceil($transactionTotal / $pagination['perPage'])
+        : 0;
+      $transactions = [];
+
+      if ($transactionTotal > 0 && $pagination['page'] <= $transactionPages) {
+        $offset = ($pagination['page'] - 1) * $pagination['perPage'];
+        $transactions = $this->fetchHolyLandTransactions(
+          $filters,
+          $dateBounds,
+          $pagination['perPage'],
+          $offset
+        );
+      }
+
+      // 7. obligations follow the same filters except the date range (D12)
+      $obligationTotal = $this->countHolyLandObligations($filters);
+      $obligationPages = $obligationTotal > 0
+        ? (int) ceil($obligationTotal / $obligationPagination['obligationPerPage'])
+        : 0;
+      $obligations = [];
+
+      if ($obligationTotal > 0 && $obligationPagination['obligationPage'] <= $obligationPages) {
+        $offset = ($obligationPagination['obligationPage'] - 1)
+          * $obligationPagination['obligationPerPage'];
+        $obligations = $this->fetchHolyLandObligations(
+          $filters,
+          $obligationPagination['obligationPerPage'],
+          $offset
+        );
+      }
+
+      $this->respond(200, 'success', 'Laporan Holy Land Payment berhasil diambil.', [
+        'capabilities' => $context['capabilities'],
+        'scope' => $scope,
+        'summary' => $aggregates['summary'],
+        'statusBreakdown' => $aggregates['statusBreakdown'],
+        'transactions' => array_values($transactions),
+        'obligations' => array_values($obligations),
+        'pagination' => [
+          'page' => $pagination['page'],
+          'perPage' => $pagination['perPage'],
+          'total' => $transactionTotal,
+          'totalPages' => $transactionPages,
+        ],
+        'obligationPagination' => [
+          'page' => $obligationPagination['obligationPage'],
+          'perPage' => $obligationPagination['obligationPerPage'],
+          'total' => $obligationTotal,
+          'totalPages' => $obligationPages,
+        ],
+      ]);
+    } catch (Throwable $e) {
+      $this->respondServerError('Failed to build the Holy Land payment report', $e);
     }
   }
 
@@ -6812,5 +6938,457 @@ class AdminLeaderFinanceController
     $text = trim((string) $value);
 
     return $text === '' ? null : $text;
+  }
+
+  // =========================================================================
+  // HOLY LAND PAYMENT REPORT READ MODEL (tasks.md §4.1–§4.2, contract §9.1)
+  // =========================================================================
+
+  /**
+   * Build the unfiltered summary cards and the obligation status breakdown.
+   *
+   * Both blocks ignore every request filter (D12 / tasks §0.E rule 10); the
+   * report is admin-only and Global, so the caller scope adds no `WHERE`. Money
+   * comes from a per-obligation pre-aggregate of `verified` transactions, so a
+   * join can never multiply a transaction per obligation. `transactionCount`
+   * counts rows of any status, hence its own count.
+   *
+   * @return array{summary:array<string,mixed>,statusBreakdown:array<string,mixed>}
+   */
+  private function fetchHolyLandAggregates()
+  {
+    $statusExpr = $this->jamaahObligationStatusSql();
+
+    // 1. obligations are the base: totals, status counts, distinct jamaah
+    $row = $this->fetchOneRow(
+      "SELECT
+          COUNT(*) AS total_obligations,
+          COALESCE(SUM(o.amount_idr), 0) AS total_obligation,
+          COALESCE(SUM(COALESCE(tx.paid_amount, 0)), 0) AS total_paid,
+          COUNT(DISTINCT o.user_id) AS jamaah_count,
+          COALESCE(SUM(CASE WHEN {$statusExpr} = 'paid' THEN 1 ELSE 0 END), 0) AS paid_count,
+          COALESCE(SUM(CASE WHEN {$statusExpr} = 'partial' THEN 1 ELSE 0 END), 0) AS partial_count
+        FROM user_payment_obligations o
+        JOIN payment_items pi ON pi.id = o.payment_item_id
+        LEFT JOIN (
+          SELECT obligation_id, SUM(amount_idr) AS paid_amount
+          FROM payment_transactions
+          WHERE status = 'verified'
+          GROUP BY obligation_id
+        ) tx ON tx.obligation_id = o.id
+        WHERE pi.category = 'holy_land_payment'",
+      []
+    );
+
+    $row = $row === null ? [] : $row;
+
+    // 2. transactionCount is independent of the obligation status counts
+    $transactionRow = $this->fetchOneRow(
+      "SELECT COUNT(*) AS transaction_count
+        FROM payment_transactions pt
+        JOIN user_payment_obligations o ON o.id = pt.obligation_id
+        JOIN payment_items pi ON pi.id = o.payment_item_id
+        WHERE pi.category = 'holy_land_payment'",
+      []
+    );
+
+    $totalObligations = (int) ($row['total_obligations'] ?? 0);
+    $totalObligation = $this->toIdrInt($row['total_obligation'] ?? 0, 'holy land total obligation');
+    $totalPaid = $this->toIdrInt($row['total_paid'] ?? 0, 'holy land total paid');
+    $paidCount = (int) ($row['paid_count'] ?? 0);
+    $partialCount = (int) ($row['partial_count'] ?? 0);
+
+    // 3. unpaid is the remainder, so the three statuses always sum to the total
+    $unpaidCount = max($totalObligations - $paidCount - $partialCount, 0);
+
+    return [
+      'summary' => [
+        'totalObligation' => $totalObligation,
+        'totalPaid' => $totalPaid,
+        'totalOutstanding' => max($totalObligation - $totalPaid, 0),
+        'paidPercentage' => $this->toPercentage($totalPaid, $totalObligation),
+        'jamaahCount' => (int) ($row['jamaah_count'] ?? 0),
+        'transactionCount' => (int) ($transactionRow['transaction_count'] ?? 0),
+      ],
+      'statusBreakdown' => [
+        'totalObligations' => $totalObligations,
+        'paid' => [
+          'count' => $paidCount,
+          'percentage' => $this->toPercentage($paidCount, $totalObligations),
+        ],
+        'partial' => [
+          'count' => $partialCount,
+          'percentage' => $this->toPercentage($partialCount, $totalObligations),
+        ],
+        'unpaid' => [
+          'count' => $unpaidCount,
+          'percentage' => $this->toPercentage($unpaidCount, $totalObligations),
+        ],
+      ],
+    ];
+  }
+
+  /**
+   * Build the SQL predicate shared by both Holy Land tables.
+   *
+   * Every query joins `user_payment_obligations o` → `payment_items pi` →
+   * `users u` plus the verified pre-aggregate `tx`, so one predicate serves the
+   * transaction list and the obligation list. `status` compares the derived
+   * owning-obligation status, never the raw transaction enum. The date range is
+   * passed only by the transaction query (D12) and stays half-open on the WIB
+   * date of `paid_at`.
+   *
+   * @param array<string,mixed> $filters `searchJamaah`, `searchItem`, `zone`, `status`
+   * @param array{start:string|null,end:string|null}|null $dateBounds
+   * @param array<string,mixed> $params collected bindings
+   */
+  private function buildHolyLandWhere(array $filters, $dateBounds, array &$params)
+  {
+    $clauses = ["pi.category = 'holy_land_payment'"];
+
+    // 1. searchJamaah is a literal substring of the jamaah full name
+    $searchJamaah = (string) ($filters['searchJamaah'] ?? '');
+
+    if ($searchJamaah !== '') {
+      $clauses[] = "u.nama_lengkap LIKE :searchJamaah ESCAPE '\\\\'";
+      $params['searchJamaah'] = $this->buildLikePattern($searchJamaah);
+    }
+
+    // 2. searchItem is a literal substring of the current item name
+    $searchItem = (string) ($filters['searchItem'] ?? '');
+
+    if ($searchItem !== '') {
+      $clauses[] = "pi.name LIKE :searchItem ESCAPE '\\\\'";
+      $params['searchItem'] = $this->buildLikePattern($searchItem);
+    }
+
+    // 3. zone narrows on the jamaah current zone; `all` adds no clause
+    $zone = $this->trimOrNull($filters['zone'] ?? null);
+
+    if ($zone !== null && $zone !== self::FILTER_ALL) {
+      $clauses[] = 'u.zona = :zoneFilter';
+      $params['zoneFilter'] = $zone;
+    }
+
+    // 4. status is the owning obligation status, override and verified sum included
+    $status = $filters['status'] ?? self::FILTER_ALL;
+
+    if ($status !== self::FILTER_ALL) {
+      $clauses[] = '(' . $this->jamaahObligationStatusSql() . ') = :statusFilter';
+      $params['statusFilter'] = $status;
+    }
+
+    // 5. the date range applies to the transaction paid_at only
+    if (is_array($dateBounds)) {
+      if (($dateBounds['start'] ?? null) !== null) {
+        $clauses[] = 'pt.paid_at >= :paidAtStart';
+        $params['paidAtStart'] = $dateBounds['start'];
+      }
+
+      if (($dateBounds['end'] ?? null) !== null) {
+        $clauses[] = 'pt.paid_at < :paidAtEnd';
+        $params['paidAtEnd'] = $dateBounds['end'];
+      }
+    }
+
+    return implode(' AND ', $clauses);
+  }
+
+  /**
+   * Count the transactions that match every filter, dates included.
+   *
+   * @param array<string,mixed> $filters `searchJamaah`, `searchItem`, `zone`, `status`
+   * @param array{start:string|null,end:string|null} $dateBounds
+   */
+  private function countHolyLandTransactions(array $filters, array $dateBounds)
+  {
+    $params = [];
+    $where = $this->buildHolyLandWhere($filters, $dateBounds, $params);
+
+    $row = $this->fetchOneRow(
+      "SELECT COUNT(*) AS total_rows
+        FROM payment_transactions pt
+        JOIN user_payment_obligations o ON o.id = pt.obligation_id
+        JOIN payment_items pi ON pi.id = o.payment_item_id
+        JOIN users u ON u.id = o.user_id
+        LEFT JOIN (
+          SELECT obligation_id, SUM(amount_idr) AS paid_amount
+          FROM payment_transactions
+          WHERE status = 'verified'
+          GROUP BY obligation_id
+        ) tx ON tx.obligation_id = o.id
+        WHERE {$where}",
+      $params
+    );
+
+    return (int) ($row['total_rows'] ?? 0);
+  }
+
+  /**
+   * Fetch one page of the report transaction history (contract §9.1).
+   *
+   * One row per `payment_transactions.id`: the obligation and item joins are
+   * one-to-one and the verified money is pre-aggregated per obligation, so no
+   * transaction is duplicated. Ordering is `paid_at DESC, id DESC`.
+   *
+   * @param array<string,mixed> $filters `searchJamaah`, `searchItem`, `zone`, `status`
+   * @param array{start:string|null,end:string|null} $dateBounds
+   * @return array<int,array<string,mixed>>
+   */
+  private function fetchHolyLandTransactions(array $filters, array $dateBounds, $limit, $offset)
+  {
+    $params = [];
+    $where = $this->buildHolyLandWhere($filters, $dateBounds, $params);
+    $params['rowLimit'] = (int) $limit;
+    $params['rowOffset'] = (int) $offset;
+
+    $rows = $this->fetchAllRows(
+      "SELECT
+          pt.id,
+          pt.reference_no,
+          pt.obligation_id,
+          pt.amount_idr,
+          pt.original_currency,
+          pt.original_amount,
+          pt.exchange_rate,
+          pt.exchange_rate_date,
+          pt.method,
+          pt.paid_at,
+          pt.status,
+          pt.notes,
+          u.id AS user_id,
+          u.nama_lengkap,
+          u.zona,
+          pi.id AS payment_item_id,
+          pi.name AS payment_item_name,
+          pi.category,
+          o.amount_idr AS obligation_amount,
+          o.status AS stored_status,
+          o.status_note,
+          COALESCE(tx.paid_amount, 0) AS obligation_paid_amount,
+          recorder.nama_lengkap AS recorded_by_name,
+          EXISTS (
+            SELECT 1
+            FROM finance_audit_logs al
+            WHERE al.entity_type = 'jamaah_payment'
+              AND al.entity_id = pt.id
+              AND al.action_type = 'correct'
+          ) AS has_correction
+        FROM payment_transactions pt
+        JOIN user_payment_obligations o ON o.id = pt.obligation_id
+        JOIN payment_items pi ON pi.id = o.payment_item_id
+        JOIN users u ON u.id = o.user_id
+        LEFT JOIN (
+          SELECT obligation_id, SUM(amount_idr) AS paid_amount
+          FROM payment_transactions
+          WHERE status = 'verified'
+          GROUP BY obligation_id
+        ) tx ON tx.obligation_id = o.id
+        LEFT JOIN users recorder ON recorder.id = pt.recorded_by
+        WHERE {$where}
+        ORDER BY pt.paid_at DESC, pt.id DESC
+        LIMIT :rowLimit OFFSET :rowOffset",
+      $params
+    );
+
+    $transactions = [];
+
+    foreach ($rows as $row) {
+      $transactions[] = $this->normalizeHolyLandTransactionRow($row);
+    }
+
+    return $transactions;
+  }
+
+  /**
+   * Map one joined row to the contract §7.3 `HolyLandTransaction` shape.
+   *
+   * `status` is the owning obligation status (design 02 badge/filter) while
+   * `paymentStatus` is the D5 display status of the transaction itself. The
+   * frozen FX snapshot is copied as stored; `exchange_rates` is never queried.
+   *
+   * @param array<string,mixed> $row joined row
+   * @return array<string,mixed>
+   */
+  private function normalizeHolyLandTransactionRow(array $row)
+  {
+    $originalCurrency = $this->nullIfBlank($row['original_currency']);
+    $originalCurrency = $originalCurrency === null ? null : strtoupper($originalCurrency);
+    $hasForeignAmount = $originalCurrency !== null;
+
+    return [
+      'id' => (int) $row['id'],
+      'referenceNo' => (string) $row['reference_no'],
+      'obligationId' => (int) $row['obligation_id'],
+      'paidAt' => $this->formatWibTimestamp($row['paid_at']),
+      'date' => $this->formatDateOnly($row['paid_at']),
+      'jamaah' => [
+        'userId' => (int) $row['user_id'],
+        'fullName' => (string) $row['nama_lengkap'],
+      ],
+      'zone' => $this->nullIfBlank($row['zona']),
+      'paymentItemId' => (int) $row['payment_item_id'],
+      'paymentItemName' => (string) $row['payment_item_name'],
+      'category' => (string) $row['category'],
+      'amount' => $this->toIdrInt($row['amount_idr'], 'holy land transaction amount'),
+      'currency' => 'IDR',
+      'originalCurrency' => $originalCurrency,
+      'originalAmount' => $hasForeignAmount
+        ? $this->toDecimalFloat($row['original_amount'], 2)
+        : null,
+      'exchangeRate' => $hasForeignAmount
+        ? $this->toDecimalFloat($row['exchange_rate'], 4)
+        : null,
+      'exchangeRateDate' => $hasForeignAmount
+        ? $this->formatDateOnly($row['exchange_rate_date'])
+        : null,
+      'method' => $this->nullIfBlank($row['method']),
+      'status' => $this->normalizeObligationStatus(
+        $row['obligation_amount'],
+        $row['obligation_paid_amount'],
+        $row['stored_status'],
+        $row['status_note']
+      ),
+      'paymentStatus' => $this->normalizeTransactionStatus(
+        self::STATUS_SOURCE_JAMAAH,
+        $row['status'],
+        (int) ($row['has_correction'] ?? 0) === 1
+      ),
+      'notes' => $this->nullIfBlank($row['notes']),
+      'recordedBy' => $this->nullIfBlank($row['recorded_by_name']),
+    ];
+  }
+
+  /**
+   * Count the obligations that match every filter except the date range.
+   *
+   * @param array<string,mixed> $filters `searchJamaah`, `searchItem`, `zone`, `status`
+   */
+  private function countHolyLandObligations(array $filters)
+  {
+    $params = [];
+    $where = $this->buildHolyLandWhere($filters, null, $params);
+
+    $row = $this->fetchOneRow(
+      "SELECT COUNT(*) AS total_rows
+        FROM user_payment_obligations o
+        JOIN payment_items pi ON pi.id = o.payment_item_id
+        JOIN users u ON u.id = o.user_id
+        LEFT JOIN (
+          SELECT obligation_id, SUM(amount_idr) AS paid_amount
+          FROM payment_transactions
+          WHERE status = 'verified'
+          GROUP BY obligation_id
+        ) tx ON tx.obligation_id = o.id
+        WHERE {$where}",
+      $params
+    );
+
+    return (int) ($row['total_rows'] ?? 0);
+  }
+
+  /**
+   * Fetch one page of the report obligation detail (contract §9.1).
+   *
+   * Inactive payment items are included (BR-09). `batch` resolves through
+   * `keberangkatan.kloter` with the D2 precedence (active departure first, then
+   * the newest row). Ordering is `jamaah.fullName ASC, obligationId ASC`.
+   *
+   * @param array<string,mixed> $filters `searchJamaah`, `searchItem`, `zone`, `status`
+   * @return array<int,array<string,mixed>>
+   */
+  private function fetchHolyLandObligations(array $filters, $limit, $offset)
+  {
+    $params = [];
+    $where = $this->buildHolyLandWhere($filters, null, $params);
+    $params['rowLimit'] = (int) $limit;
+    $params['rowOffset'] = (int) $offset;
+
+    $rows = $this->fetchAllRows(
+      "SELECT
+          o.id AS obligation_id,
+          o.amount_idr,
+          o.status AS stored_status,
+          o.status_note,
+          o.due_date,
+          u.id AS user_id,
+          u.nama_lengkap,
+          u.zona,
+          pi.id AS payment_item_id,
+          pi.name AS payment_item_name,
+          (
+            SELECT k.kloter
+            FROM keberangkatan k
+            WHERE k.user_id = u.id
+            ORDER BY (k.status_jamaah = 'aktif') DESC, k.id DESC
+            LIMIT 1
+          ) AS batch_key,
+          COALESCE(tx.paid_amount, 0) AS paid_amount,
+          tx.last_paid_at
+        FROM user_payment_obligations o
+        JOIN payment_items pi ON pi.id = o.payment_item_id
+        JOIN users u ON u.id = o.user_id
+        LEFT JOIN (
+          SELECT
+            obligation_id,
+            SUM(amount_idr) AS paid_amount,
+            MAX(paid_at) AS last_paid_at
+          FROM payment_transactions
+          WHERE status = 'verified'
+          GROUP BY obligation_id
+        ) tx ON tx.obligation_id = o.id
+        WHERE {$where}
+        ORDER BY u.nama_lengkap ASC, o.id ASC
+        LIMIT :rowLimit OFFSET :rowOffset",
+      $params
+    );
+
+    $obligations = [];
+
+    foreach ($rows as $row) {
+      $obligations[] = $this->normalizeHolyLandObligationRow($row);
+    }
+
+    return $obligations;
+  }
+
+  /**
+   * Map one joined row to the contract §7.4 `HolyLandObligation` shape.
+   *
+   * `paidAmount` counts verified rows only and `remainingAmount` never goes
+   * negative. `lastPaymentAt` stays `null` until a verified payment exists.
+   *
+   * @param array<string,mixed> $row joined row
+   * @return array<string,mixed>
+   */
+  private function normalizeHolyLandObligationRow(array $row)
+  {
+    $amount = $this->toIdrInt($row['amount_idr'], 'holy land obligation amount');
+    $paidAmount = $this->toIdrInt($row['paid_amount'], 'holy land obligation paid amount');
+
+    return [
+      'obligationId' => (int) $row['obligation_id'],
+      'jamaah' => [
+        'userId' => (int) $row['user_id'],
+        'fullName' => (string) $row['nama_lengkap'],
+      ],
+      'zone' => $this->nullIfBlank($row['zona']),
+      'batch' => $this->nullIfBlank($row['batch_key']),
+      'paymentItemId' => (int) $row['payment_item_id'],
+      'paymentItemName' => (string) $row['payment_item_name'],
+      'amount' => $amount,
+      'paidAmount' => $paidAmount,
+      'remainingAmount' => max($amount - $paidAmount, 0),
+      'status' => $this->normalizeObligationStatus(
+        $amount,
+        $paidAmount,
+        $row['stored_status'],
+        $row['status_note']
+      ),
+      'dueDate' => $this->formatDateOnly($row['due_date']),
+      'lastPaymentAt' => $paidAmount > 0
+        ? $this->formatWibTimestamp($row['last_paid_at'])
+        : null,
+    ];
   }
 }
