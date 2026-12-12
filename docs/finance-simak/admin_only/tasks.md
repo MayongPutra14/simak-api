@@ -383,6 +383,8 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 > Batch note (2026-12-12): 3.1 and 3.2 completed. `getPaymentItems()` returns the contract §8.1 payload with a literal `%`/`_`/`\` search, an unfiltered summary, and `is_active DESC, created_at DESC, id DESC` ordering; `createPaymentItem()` inserts the item, bulk-assigns every `users.role = 'user'` obligation, and writes the `ITM-%04d` create audit row in one transaction. Evidence in `implementation-log.md`.
 >
 > Batch note (2026-12-12): 3.3 and 3.4 completed. `updatePaymentItem()` rewrites only `payment_items` and returns `obligationImpact { updatedCount: 0, preservedCount }` with one `update` / `payment_item` audit row; `setPaymentItemActive()` flips only `is_active`, returns a real `auditId` on the D4 no-op path (seeding one row only when the entity has no prior `deactivate` / `reactivate` audit), and writes one `deactivate` / `reactivate` row otherwise. Evidence in `implementation-log.md`.
+>
+> Batch note (2026-12-12): 3.5 completed and **Phase 3 is closed**. An isolated CLI matrix proved all four actions under an admin session (`id 1`) and all four `401` rejections under a leader session (`id 296`, zone `F`); leader calls changed no table and wrote no audit row. `summary`, `assignment`, `obligationImpact`, and the four `finance_audit_logs` rows reconciled against raw SQL on a throwaway `simak_probe_p35` database, which was dropped afterwards. All 11 protected checksums in `simak_db` still match 0.1 and `finance_audit_logs` there is still empty. Evidence in `implementation-log.md`.
 
 ### 3.1 `get_payment_items`
 - [x] Implement `getPaymentItems($data)` with `search`, `category`, `status`, `page`, `perPage` (defaults `""`/`all`/`all`/`1`/`8`).
@@ -411,9 +413,9 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 - **Output:** contract §8.4 payload; zero row deletions in the three related tables.
 
 ### 3.5 Admin-only guard and CLI verification for 3.1–3.4
-- [ ] Call each action directly from a CLI harness under an admin session; assert the contract message strings and `data` keys.
-- [ ] Call each action from `leader.php` context; assert `401` `Aksi ini hanya dapat diakses oleh admin.`
-- [ ] Reconcile `summary`, `assignment`, and `obligationImpact` against raw SQL.
+- [x] Call each action directly from a CLI harness under an admin session; assert the contract message strings and `data` keys.
+- [x] Call each action from `leader.php` context; assert `401` `Aksi ini hanya dapat diakses oleh admin.`
+- [x] Reconcile `summary`, `assignment`, and `obligationImpact` against raw SQL.
 - **Output:** four actions verified for admin, four rejections verified for leader, evidence in the log.
 
 ---
