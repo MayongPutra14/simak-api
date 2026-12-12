@@ -83,6 +83,12 @@
  * by staged `collectError()` calls, so the first offending field in contract
  * order wins no matter which validator runs first.
  *
+ * Phase 3.1 / 3.2 (tasks.md §3.1, §3.2, contract §8.1, §8.2): the admin-only
+ * payment item list and create flow. `getPaymentItems()` reads an unfiltered
+ * summary with a filtered, literal-search page; `createPaymentItem()` inserts
+ * the item, bulk-assigns every `role = 'user'` obligation, and writes the
+ * `ITM-%04d` create audit row in one transaction.
+ *
  * Reference: docs/finance-simak/admin-leader/api-contract.md §2–§8
  *            docs/finance-simak/admin_only/api-contract.md §3, §5, §10, §13, §14.3
  */
@@ -168,6 +174,9 @@ class AdminLeaderFinanceController
   private const PER_PAGE_DEFAULT = 10;
   private const PER_PAGE_MIN = 5;
   private const PER_PAGE_MAX = 50;
+
+  /** Payment item list pagination (contract §8.1). */
+  private const ITEM_PER_PAGE_DEFAULT = 8;
 
   // =========================================================================
   // STATUS AUTHORITY (tasks.md §2.5, contract §5.1)
@@ -297,6 +306,9 @@ class AdminLeaderFinanceController
 
   /** `status` filter values of `get_payment_items` (contract §8.1). */
   private const ITEM_FILTER_STATUSES = ['all', 'active', 'inactive'];
+
+  /** `filterOptions.statuses` of `get_payment_items`, without the `all` sentinel. */
+  private const ITEM_STATUS_OPTIONS = ['active', 'inactive'];
 
   /** `status` filter values of the Holy Land report (contract §9.1). */
   private const HOLY_LAND_STATUSES = ['all', 'paid', 'partial', 'unpaid'];
@@ -964,6 +976,196 @@ class AdminLeaderFinanceController
       ]);
     } catch (Throwable $e) {
       $this->respondServerError('Failed to build the finance transaction history', $e);
+    }
+  }
+
+  // =========================================================================
+  // PAYMENT ITEM ACTIONS (tasks.md §3.1, §3.2, contract §8.1, §8.2)
+  // =========================================================================
+
+  /**
+   * Build the design 01 payment item list (contract §8.1).
+   *
+   * Payment items are Global, so this page has no zone or batch filter: the
+   * caller context is resolved without body scope filters and the emitted
+   * `scope` is always `all` / `all` with both locks `false`. `summary` counts
+   * every item, while `items` and `pagination` follow `search`, `category`, and
+   * `status`. Inactive items stay visible under `status: "all"` so an admin can
+   * reactivate them (contract §8.1).
+   */
+  public function getPaymentItems($data)
+  {
+    // 0. a missing body must behave like an empty one, never a type error
+    $data = is_array($data) ? $data : [];
+
+    // 1. resolve the caller, then reject a leader before any payload field is read
+    $errors = [];
+    $context = $this->getFinanceContext([], $errors);
+    $this->requireAdminAction($context);
+
+    // 2. payment items are Global: no body zone or batch may narrow this page
+    $scope = [
+      'zone' => self::FILTER_ALL,
+      'batch' => self::FILTER_ALL,
+      'zoneLocked' => false,
+      'batchLocked' => false,
+    ];
+
+    // 3. validate the list filters; the D15 stages keep enum errors ahead of text
+    $search = $this->validateSearchField(
+      $data,
+      'search',
+      self::MSG_SEARCH_TEXT,
+      self::MSG_SEARCH_LENGTH,
+      $errors
+    );
+    $category = $this->validatePaymentItemFilterCategory($data, $errors);
+    $status = $this->validatePaymentItemFilterStatus($data, $errors);
+    $pagination = $this->validatePaymentItemPagination($data, $errors);
+    $this->assertValidInput($errors);
+
+    try {
+      // 4. pin the connection to WIB before any timestamp is formatted
+      $this->prepareFinanceSession();
+
+      // 5. the cards count every item; the list and pagination follow the filters
+      $summary = $this->fetchPaymentItemSummary();
+      $filters = ['search' => $search, 'category' => $category, 'status' => $status];
+      $total = $this->countPaymentItems($filters);
+      $totalPages = $total > 0 ? (int) ceil($total / $pagination['perPage']) : 0;
+
+      // 6. a page past the last row (or an empty result) yields items: []
+      $items = [];
+
+      if ($total > 0 && $pagination['page'] <= $totalPages) {
+        $offset = ($pagination['page'] - 1) * $pagination['perPage'];
+        $items = $this->fetchPaymentItemPage($filters, $pagination['perPage'], $offset);
+      }
+
+      $this->respond(200, 'success', 'Daftar item pembayaran berhasil diambil.', [
+        'capabilities' => $context['capabilities'],
+        'scope' => $scope,
+        'summary' => $summary,
+        'items' => array_values($items),
+        'filterOptions' => [
+          'categories' => self::ITEM_CATEGORIES,
+          'statuses' => self::ITEM_STATUS_OPTIONS,
+        ],
+        'pagination' => [
+          'page' => $pagination['page'],
+          'perPage' => $pagination['perPage'],
+          'total' => $total,
+          'totalPages' => $totalPages,
+        ],
+      ]);
+    } catch (Throwable $e) {
+      $this->respondServerError('Failed to build the payment item list', $e);
+    }
+  }
+
+  /**
+   * Create one payment item and assign it to every active Jamaah (contract §8.2).
+   *
+   * The item, its obligations, and exactly one audit row share one transaction
+   * (FR-03 / BR-03, contract §14.3). The item is always created active because
+   * the design create form has no status toggle. The target set is every
+   * `users` row with `role = 'user'`; the legacy table has no financial active
+   * flag and none is invented (decision D10).
+   */
+  public function createPaymentItem($data)
+  {
+    // 0. a missing body must behave like an empty one, never a type error
+    $data = is_array($data) ? $data : [];
+
+    // 1. resolve the caller, then reject a leader before any payload field is read
+    $errors = [];
+    $context = $this->getFinanceContext([], $errors);
+    $this->requireAdminAction($context);
+
+    // 2. payment items are Global: the response scope never follows the body
+    $scope = [
+      'zone' => self::FILTER_ALL,
+      'batch' => self::FILTER_ALL,
+      'zoneLocked' => false,
+      'batchLocked' => false,
+    ];
+
+    // 3. validate in D15 order: enum, amount, then text lengths
+    $category = $this->validateItemCategory($data, $errors);
+    $amount = $this->assertIdrAmount($data, 'amount', true, $errors);
+    $name = $this->validateItemName($data, $errors);
+    $description = $this->validateItemDescription($data, $errors);
+    $this->assertValidInput($errors);
+
+    try {
+      // 4. one transaction owns the item, the bulk assignment, and the audit row
+      $this->beginMutation();
+
+      // 5. create the item active with the session actor as its creator
+      $insert = $this->conn->prepare(
+        'INSERT INTO payment_items (name, description, category, amount_idr, is_active, created_by)
+        VALUES (:name, :description, :category, :amount_idr, 1, :created_by)'
+      );
+      $insert->bindValue(':name', $name, PDO::PARAM_STR);
+      $insert->bindValue(':description', $description, $description === null ? PDO::PARAM_NULL : PDO::PARAM_STR);
+      $insert->bindValue(':category', $category, PDO::PARAM_STR);
+      $insert->bindValue(':amount_idr', (int) $amount, PDO::PARAM_INT);
+      $insert->bindValue(':created_by', (int) ($context['user']['id'] ?? 0), PDO::PARAM_INT);
+      $insert->execute();
+
+      $itemId = (int) $this->conn->lastInsertId();
+
+      if ($itemId <= 0) {
+        throw new RuntimeException('createPaymentItem(): item insert returned no row id');
+      }
+
+      // 6. assign the item to every `role = 'user'` account in one statement
+      $assignment = $this->assignPaymentItemToJamaah($itemId, (int) $amount);
+
+      // 7. read the stored row so the payload and the audit snapshot agree
+      $itemRow = $this->fetchOneRow(
+        'SELECT id, name, description, category, amount_idr, is_active, created_at, updated_at
+          FROM payment_items
+          WHERE id = :item_id
+          LIMIT 1',
+        ['item_id' => $itemId]
+      );
+
+      if ($itemRow === null) {
+        throw new RuntimeException('createPaymentItem(): inserted item could not be read back');
+      }
+
+      // 8. one create audit row: Global zone, ITM reference, no before snapshot
+      $auditId = $this->insertFinanceAuditLog(
+        $context,
+        self::AUDIT_ACTION_CREATE,
+        self::AUDIT_ENTITY_PAYMENT_ITEM,
+        $itemId,
+        $this->resolveAuditReferenceNo(self::AUDIT_ENTITY_PAYMENT_ITEM, $itemRow),
+        null,
+        null,
+        $this->buildPaymentItemSnapshot($itemRow),
+        null
+      );
+
+      // 9. the item and its obligations only exist once the audit row commits too
+      $this->commitMutation();
+
+      $this->respond(
+        200,
+        'success',
+        'Item pembayaran berhasil dibuat dan diterapkan kepada seluruh jamaah.',
+        [
+          'capabilities' => $context['capabilities'],
+          'scope' => $scope,
+          'item' => $this->normalizePaymentItemRow($itemRow),
+          'assignment' => $assignment,
+          'auditId' => $auditId,
+        ]
+      );
+    } catch (Throwable $e) {
+      $this->rollbackMutation();
+      $this->respondServerError('Failed to create the payment item', $e);
     }
   }
 
@@ -2825,6 +3027,37 @@ class AdminLeaderFinanceController
   }
 
   /**
+   * Pagination of `get_payment_items`: `page` defaults to 1, `perPage` to 8
+   * (contract §8.1). Reuses the Phase 1 bounds and messages.
+   *
+   * @return array{page:int,perPage:int}
+   */
+  private function validatePaymentItemPagination($data, &$errors)
+  {
+    $page = $this->validateBoundedInt(
+      $data,
+      'page',
+      1,
+      1,
+      self::MAX_SAFE_INTEGER,
+      self::MSG_PAGE,
+      $errors
+    );
+
+    $perPage = $this->validateBoundedInt(
+      $data,
+      'perPage',
+      self::ITEM_PER_PAGE_DEFAULT,
+      self::PER_PAGE_MIN,
+      self::PER_PAGE_MAX,
+      self::MSG_PER_PAGE,
+      $errors
+    );
+
+    return ['page' => $page, 'perPage' => $perPage];
+  }
+
+  /**
    * `recentLimit` for `get_finance_overview` (default 5, 1–20).
    */
   private function validateRecentLimit($data, &$errors)
@@ -2979,6 +3212,23 @@ class AdminLeaderFinanceController
       self::MSG_SEARCH_ITEM_TEXT,
       self::MSG_SEARCH_ITEM_LENGTH,
       $errors
+    );
+  }
+
+  /**
+   * `category` filter of `get_payment_items`: `all`, `pilgrim_payment`, or
+   * `holy_land_payment` (contract §8.1).
+   */
+  private function validatePaymentItemFilterCategory(array $data, &$errors)
+  {
+    return $this->validateEnum(
+      $data,
+      'category',
+      array_merge([self::FILTER_ALL], self::ITEM_CATEGORIES),
+      self::FILTER_ALL,
+      self::MSG_CATEGORY,
+      $errors,
+      self::VALIDATION_STAGE_ENUM
     );
   }
 
@@ -6066,6 +6316,215 @@ class AdminLeaderFinanceController
     }
 
     return self::ZONES;
+  }
+
+  // =========================================================================
+  // PAYMENT ITEM READ MODEL (tasks.md §3.1, contract §8.1)
+  // =========================================================================
+
+  /**
+   * Count every payment item for the design 01 summary cards (contract §8.1).
+   *
+   * The summary is unfiltered by design, so no `WHERE` clause is applied and
+   * inactive items are counted too.
+   *
+   * @return array{totalItems:int,activeItems:int,inactiveItems:int,categoryCounts:array{pilgrimPayment:int,holyLandPayment:int}}
+   */
+  private function fetchPaymentItemSummary()
+  {
+    $row = $this->fetchOneRow(
+      "SELECT
+          COUNT(*) AS total_items,
+          COALESCE(SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END), 0) AS active_items,
+          COALESCE(SUM(CASE WHEN is_active = 0 THEN 1 ELSE 0 END), 0) AS inactive_items,
+          COALESCE(SUM(CASE WHEN category = 'pilgrim_payment' THEN 1 ELSE 0 END), 0) AS pilgrim_items,
+          COALESCE(SUM(CASE WHEN category = 'holy_land_payment' THEN 1 ELSE 0 END), 0) AS holy_land_items
+        FROM payment_items",
+      []
+    );
+
+    $row = $row === null ? [] : $row;
+
+    return [
+      'totalItems' => (int) ($row['total_items'] ?? 0),
+      'activeItems' => (int) ($row['active_items'] ?? 0),
+      'inactiveItems' => (int) ($row['inactive_items'] ?? 0),
+      'categoryCounts' => [
+        'pilgrimPayment' => (int) ($row['pilgrim_items'] ?? 0),
+        'holyLandPayment' => (int) ($row['holy_land_items'] ?? 0),
+      ],
+    ];
+  }
+
+  /**
+   * Build the SQL predicate shared by the item list and its counter.
+   *
+   * Filters are appended in a fixed order and bound by name, never
+   * interpolated. `search` stays a literal substring because `%`, `_`, and `\`
+   * are escaped by `buildLikePattern()` and the pattern names an explicit
+   * escape character (contract §8.1).
+   *
+   * @param array<string,mixed> $filters `search`, `category`, `status`
+   * @param array<string,mixed> $params  collected bindings
+   */
+  private function buildPaymentItemWhere(array $filters, array &$params)
+  {
+    $clauses = [];
+
+    // 1. `category` is an exact enum comparison
+    $category = $filters['category'] ?? self::FILTER_ALL;
+
+    if ($category !== self::FILTER_ALL) {
+      $clauses[] = 'category = :categoryFilter';
+      $params['categoryFilter'] = $category;
+    }
+
+    // 2. `status` maps onto the `is_active` flag; `all` keeps both states
+    $status = $filters['status'] ?? self::FILTER_ALL;
+
+    if ($status === 'active') {
+      $clauses[] = 'is_active = 1';
+    } elseif ($status === 'inactive') {
+      $clauses[] = 'is_active = 0';
+    }
+
+    // 3. `search` matches name or description as a literal substring
+    $search = (string) ($filters['search'] ?? '');
+
+    if ($search !== '') {
+      $pattern = $this->buildLikePattern($search);
+      $clauses[] = "(
+        name LIKE :searchName ESCAPE '\\\\'
+        OR description LIKE :searchDescription ESCAPE '\\\\'
+      )";
+      $params['searchName'] = $pattern;
+      $params['searchDescription'] = $pattern;
+    }
+
+    return $clauses === [] ? '1 = 1' : implode(' AND ', $clauses);
+  }
+
+  /**
+   * Count the items that match the current filters (contract §8.1).
+   *
+   * @param array<string,mixed> $filters `search`, `category`, `status`
+   */
+  private function countPaymentItems(array $filters)
+  {
+    $params = [];
+    $where = $this->buildPaymentItemWhere($filters, $params);
+
+    $row = $this->fetchOneRow(
+      "SELECT COUNT(*) AS total_items FROM payment_items WHERE {$where}",
+      $params
+    );
+
+    return (int) ($row['total_items'] ?? 0);
+  }
+
+  /**
+   * Fetch one page of payment items, active first (contract §8.1).
+   *
+   * Order is `is_active DESC, created_at DESC, id DESC`, so the list is stable
+   * even when several items share a creation second.
+   *
+   * @param array<string,mixed> $filters `search`, `category`, `status`
+   * @return array<int,array<string,mixed>>
+   */
+  private function fetchPaymentItemPage(array $filters, $limit, $offset)
+  {
+    $params = [];
+    $where = $this->buildPaymentItemWhere($filters, $params);
+    $params['itemLimit'] = (int) $limit;
+    $params['itemOffset'] = (int) $offset;
+
+    $rows = $this->fetchAllRows(
+      "SELECT id, name, description, category, amount_idr, is_active, created_at, updated_at
+        FROM payment_items
+        WHERE {$where}
+        ORDER BY is_active DESC, created_at DESC, id DESC
+        LIMIT :itemLimit OFFSET :itemOffset",
+      $params
+    );
+
+    $items = [];
+
+    foreach ($rows as $row) {
+      $items[] = $this->normalizePaymentItemRow($row);
+    }
+
+    return $items;
+  }
+
+  /**
+   * Map a `payment_items` row to the contract §7.1 `PaymentItem` shape.
+   *
+   * `amount` is an IDR integer and `isActive` a JSON boolean, never `0` / `1`;
+   * `description` collapses to `null` when blank (contract §5).
+   *
+   * @param array<string,mixed> $row `payment_items` row
+   * @return array<string,mixed>
+   */
+  private function normalizePaymentItemRow(array $row)
+  {
+    return [
+      'id' => (int) ($row['id'] ?? 0),
+      'name' => (string) ($row['name'] ?? ''),
+      'description' => $this->nullIfBlank($row['description'] ?? null),
+      'category' => (string) ($row['category'] ?? ''),
+      'amount' => $this->toIdrInt($row['amount_idr'] ?? 0, 'Payment item amount'),
+      'isActive' => (int) ($row['is_active'] ?? 0) === 1,
+      'createdAt' => $this->formatWibTimestamp($row['created_at'] ?? null),
+      'updatedAt' => $this->formatWibTimestamp($row['updated_at'] ?? null),
+    ];
+  }
+
+  // =========================================================================
+  // PAYMENT ITEM BULK ASSIGNMENT (tasks.md §3.2, contract §8.2)
+  // =========================================================================
+
+  /**
+   * Assign one item to every `role = 'user'` account (decision D10).
+   *
+   * A single bulk `INSERT ... SELECT` keeps the assignment atomic with the item
+   * insert. `amount_idr` snapshots the item amount, `status` starts `unpaid`,
+   * and `due_date` stays `NULL` because the create form has no due-date field.
+   * `uq_user_item` plus `ON DUPLICATE KEY UPDATE id = id` turns a repeated
+   * assignment into a no-op, and the cohort count separates inserted rows from
+   * skipped ones (contract §8.2).
+   *
+   * @param int $itemId payment item just inserted
+   * @param int $amount IDR amount snapshot
+   * @return array{assignedCount:int,skippedCount:int}
+   */
+  private function assignPaymentItemToJamaah($itemId, $amount)
+  {
+    // 1. the target set is every legacy jamaah account; there is no active flag
+    $cohortRow = $this->fetchOneRow(
+      "SELECT COUNT(*) AS jamaah_count FROM users WHERE role = 'user'",
+      []
+    );
+    $cohortCount = (int) ($cohortRow['jamaah_count'] ?? 0);
+
+    // 2. one bulk insert; a duplicate key leaves the existing obligation untouched
+    $statement = $this->conn->prepare(
+      "INSERT INTO user_payment_obligations (user_id, payment_item_id, amount_idr, status, due_date)
+        SELECT u.id, :payment_item_id, :amount_idr, 'unpaid', NULL
+        FROM users u
+        WHERE u.role = 'user'
+        ON DUPLICATE KEY UPDATE user_payment_obligations.id = user_payment_obligations.id"
+    );
+    $statement->bindValue(':payment_item_id', (int) $itemId, PDO::PARAM_INT);
+    $statement->bindValue(':amount_idr', (int) $amount, PDO::PARAM_INT);
+    $statement->execute();
+
+    // 3. affected rows counts inserted rows; a duplicate no-op contributes zero
+    $assignedCount = (int) $statement->rowCount();
+
+    return [
+      'assignedCount' => $assignedCount,
+      'skippedCount' => max($cohortCount - $assignedCount, 0),
+    ];
   }
 
   /**

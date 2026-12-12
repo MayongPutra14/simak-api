@@ -380,18 +380,20 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 
 ## Phase 3 — Admin-only payment item endpoints
 
+> Batch note (2026-12-12): 3.1 and 3.2 completed. `getPaymentItems()` returns the contract §8.1 payload with a literal `%`/`_`/`\` search, an unfiltered summary, and `is_active DESC, created_at DESC, id DESC` ordering; `createPaymentItem()` inserts the item, bulk-assigns every `users.role = 'user'` obligation, and writes the `ITM-%04d` create audit row in one transaction. Evidence in `implementation-log.md`.
+
 ### 3.1 `get_payment_items`
-- [ ] Implement `getPaymentItems($data)` with `search`, `category`, `status`, `page`, `perPage` (defaults `""`/`all`/`all`/`1`/`8`).
-- [ ] Return `capabilities`, `scope` (`zone: "all"`, `batch: "all"`, both locks `false`), `summary` (`totalItems`, `activeItems`, `inactiveItems`, `categoryCounts`), `items`, `filterOptions`, `pagination`.
-- [ ] Order `is_active DESC, created_at DESC, id DESC`; escape `%`, `_`, `\` so search stays literal; keep inactive items visible under `status: "all"`.
-- [ ] Confirm `summary` is unfiltered while `items` / `pagination` follow all filters.
+- [x] Implement `getPaymentItems($data)` with `search`, `category`, `status`, `page`, `perPage` (defaults `""`/`all`/`all`/`1`/`8`).
+- [x] Return `capabilities`, `scope` (`zone: "all"`, `batch: "all"`, both locks `false`), `summary` (`totalItems`, `activeItems`, `inactiveItems`, `categoryCounts`), `items`, `filterOptions`, `pagination`.
+- [x] Order `is_active DESC, created_at DESC, id DESC`; escape `%`, `_`, `\` so search stays literal; keep inactive items visible under `status: "all"`.
+- [x] Confirm `summary` is unfiltered while `items` / `pagination` follow all filters.
 - **Output:** contract §8.1 payload with raw integer `amount` and `+07:00` timestamps.
 
 ### 3.2 `create_payment_item`
-- [ ] Implement the single transaction: `INSERT payment_items` → bulk `INSERT user_payment_obligations` for every `users.role = 'user'` → `INSERT finance_audit_logs` → `COMMIT`.
-- [ ] Compute `assignment.assignedCount` / `skippedCount` correctly with `ON DUPLICATE KEY UPDATE`, and roll the item back when the bulk insert fails.
-- [ ] Use the item amount as the obligation `amount_idr` snapshot, `status = 'unpaid'`, `due_date = NULL`; never write to `users` and never auto-assign future registrations.
-- [ ] Return `item`, `assignment`, `auditId`; audit `actionType = "create"`, `entityType = "payment_item"`, `zone = NULL`, `before_values = NULL`.
+- [x] Implement the single transaction: `INSERT payment_items` → bulk `INSERT user_payment_obligations` for every `users.role = 'user'` → `INSERT finance_audit_logs` → `COMMIT`.
+- [x] Compute `assignment.assignedCount` / `skippedCount` correctly with `ON DUPLICATE KEY UPDATE`, and roll the item back when the bulk insert fails.
+- [x] Use the item amount as the obligation `amount_idr` snapshot, `status = 'unpaid'`, `due_date = NULL`; never write to `users` and never auto-assign future registrations.
+- [x] Return `item`, `assignment`, `auditId`; audit `actionType = "create"`, `entityType = "payment_item"`, `zone = NULL`, `before_values = NULL`.
 - **Output:** contract §8.2 payload verified against the obligation count delta.
 
 ### 3.3 `update_payment_item`
