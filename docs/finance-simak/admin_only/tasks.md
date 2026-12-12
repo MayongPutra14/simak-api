@@ -423,6 +423,8 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 ## Phase 4 — Admin-only Holy Land payment report
 
 > Batch note (2026-12-12): 4.1 and 4.2 completed. `getHolyLandPaymentReport()` is in `controllers/AdminLeaderFinanceController.php` behind `getFinanceContext()` + `requireAdminAction()`; the unfiltered `summary` / `statusBreakdown` come from one verified-only obligation aggregate, `transactions` follow every filter including the date range, `obligations` follow the same filters except dates, and both tables paginate independently with `totalPages = 0` on an empty result. Evidence in `implementation-log.md`.
+>
+> Batch note (2026-12-12): **Phase 4 closed** by 4.3. A throwaway `simak_probe_p43` database built from `database/schema.sql` held 5 Holy Land obligations (multi-obligation jamaah, two installments on one obligation, one inactive item, one manual `paid` override, one pilgrim-category control row) and 9 transactions (2 verified installments, pending, rejected, two `correct` audit rows on one payment, April-30/May-01 boundary rows). 206 CLI assertions passed with zero failures: every full-page row count equals `COUNT(DISTINCT pt.id)` under every filter, `summary` / `statusBreakdown` reconcile with independent raw SQL and never move while the tables do, and dates narrow `transactions` only. No discrepancy was found, so the controller was not modified; scratch database and probe files were dropped and the 11 protected checksums still match the 0.1 baseline. Evidence in `implementation-log.md`.
 
 ### 4.1 Report aggregates
 - [x] Implement `getHolyLandPaymentReport($data)` with `searchJamaah`, `searchItem`, `zone`, `status`, `startDate`, `endDate`, `page`, `perPage`, `obligationPage`, `obligationPerPage`.
@@ -438,9 +440,9 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 - **Output:** contract §9.1 `transactions` / `obligations` blocks with no duplicated row between sections.
 
 ### 4.3 No-double-count and reconciliation proof
-- [ ] Prove `COUNT(DISTINCT pt.id)` equals the number of returned transaction rows for a full page, and that no join multiplies a transaction per obligation.
-- [ ] Reconcile `totalPaid`, `totalOutstanding`, `paidPercentage`, `statusBreakdown` counts, and `jamaahCount` against independent SQL.
-- [ ] Prove `summary` / `statusBreakdown` do not move when `zone`, `status`, `search*`, or the date range change, while the tables do.
+- [x] Prove `COUNT(DISTINCT pt.id)` equals the number of returned transaction rows for a full page, and that no join multiplies a transaction per obligation.
+- [x] Reconcile `totalPaid`, `totalOutstanding`, `paidPercentage`, `statusBreakdown` counts, and `jamaahCount` against independent SQL.
+- [x] Prove `summary` / `statusBreakdown` do not move when `zone`, `status`, `search*`, or the date range change, while the tables do.
 - **Output:** reconciliation table in the log plus a screenshot-free numeric proof set.
 
 ---

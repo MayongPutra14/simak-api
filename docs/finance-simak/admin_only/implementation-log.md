@@ -2,7 +2,7 @@
 
 **Purpose:** chronological, technical record of the PHP backend work for the fourteen Phase 2 finance actions: five admin-only actions, eight role-scoped mutations shared with Leader, and one shared audit-log read. This file is the raw material for the Frontend API reference, so every entry must keep exact action names, request fields, defaults, response keys, ordering rules, Indonesian error copy, audit snapshot keys, and verification evidence.
 
-**Status:** Phase 2.1–2.6 complete (2026-12-11); Phase 3 complete (2026-12-12); Phase 4.1–4.2 complete (2026-12-12). `finance_audit_logs` exists locally (0 rows in `simak_db`), the full Phase 2 `capabilities` block ships on every `200`, `requireAdminAction()` answers the contract `401`, the shared mutation transaction skeleton is in place, the audit authority (snapshots, canonical resolvers, atomic writer, D4 lookup) and the four row locks are proven, and the FX gateway, amount helpers, `TRX-`/`ORG-` reference generators, and the full §0.C validator set with D15 precedence are in. `getPaymentItems()`, `createPaymentItem()`, `updatePaymentItem()`, and `setPaymentItemActive()` serve the design 01 list, create, edit, and deactivate/reactivate flows, and Phase 3.5 proved the admin-only guard, the exact payloads, and the `summary` / `assignment` / `obligationImpact` / audit reconciliation against raw SQL. `getHolyLandPaymentReport()` now serves the design 02 unfiltered cards and status breakdown plus the filtered transaction and obligation tables with independent pagination. No protected table, entrypoint, or frozen controller changed. Phase 4.3 is next.
+**Status:** Phase 2.1–2.6 complete (2026-12-11); Phase 3 complete (2026-12-12); Phase 4 complete (2026-12-12). `finance_audit_logs` exists locally (0 rows in `simak_db`), the full Phase 2 `capabilities` block ships on every `200`, `requireAdminAction()` answers the contract `401`, the shared mutation transaction skeleton is in place, the audit authority (snapshots, canonical resolvers, atomic writer, D4 lookup) and the four row locks are proven, and the FX gateway, amount helpers, `TRX-`/`ORG-` reference generators, and the full §0.C validator set with D15 precedence are in. `getPaymentItems()`, `createPaymentItem()`, `updatePaymentItem()`, and `setPaymentItemActive()` serve the design 01 list, create, edit, and deactivate/reactivate flows, and Phase 3.5 proved the admin-only guard, the exact payloads, and the `summary` / `assignment` / `obligationImpact` / audit reconciliation against raw SQL. `getHolyLandPaymentReport()` now serves the design 02 unfiltered cards and status breakdown plus the filtered transaction and obligation tables with independent pagination, and Phase 4.3 proved zero row multiplication and full numeric reconciliation. No protected table, entrypoint, or frozen controller changed. Phase 5 is next.
 
 **Contract:** `docs/finance-simak/admin_only/api-contract.md` (§1–§16)
 **Task plan:** `docs/finance-simak/admin_only/tasks.md` (Phases 0–10)
@@ -1151,3 +1151,110 @@ The D4 no-op is proven by the count: deactivate + repeat deactivate + reactivate
 1. Phase 4.3 — prove `COUNT(DISTINCT pt.id)` per full page, reconcile `totalPaid` / `totalOutstanding` / `paidPercentage` / `statusBreakdown` / `jamaahCount` against independent SQL, and prove the cards stay fixed while the tables move.
 2. Phase 5.1–5.2 — the first shared jamaah payment mutations (IDR path, then SAR/FX).
 3. Phase 8 remains the first entrypoint change and stays additions-only.
+
+---
+
+## Phase 4.3 — No-double-count and reconciliation proof for the Holy Land report
+
+**Date:** 2026-12-12
+**Runtime:** PHP `8.2.12` (CLI), MariaDB `10.4.32-MariaDB`, throwaway `simak_probe_p43` built from `database/schema.sql`; `simak_db` only read for checksums.
+**Scope:** verification only. `controllers/AdminLeaderFinanceController.php` was **not** modified: no discrepancy was found. No `.sql` change, no schema change, no entrypoint change, no frozen controller change.
+
+### Files touched
+
+| File | Change |
+| ---- | ------ |
+| `docs/finance-simak/admin_only/tasks.md` | 4.3 checked off plus the Phase 4 closure batch note |
+| `docs/finance-simak/admin_only/implementation-log.md` | this entry plus the status line |
+
+### Fixture (throwaway database only)
+
+`simak_probe_p43` = `database/schema.sql` + seed. 5 Holy Land obligations, 1 pilgrim-category control obligation, 9 transactions, 3 audit rows, 4 departure rows; the point of every row is a multiplication or money trap.
+
+| Row | Shape | Trap it proves |
+| --- | ----- | -------------- |
+| `201` | jamaah 901 / item 101 / 8,500,000, **two verified installments** (301 `750,000`, 302 `4,250,000` SAR) | an obligation with several payments is still one obligation row and each payment is one row |
+| `202` | jamaah 901 / item 102 / 3,000,000, verified 303 = 3,000,000 plus pending 304 | `pending` money is excluded from `paidAmount` but the row stays in the list and in `transactionCount` |
+| `203` | jamaah 902 / item 101 / 8,500,000, only rejected 305 | `rejected` money never reaches `totalPaid`; the row is still visible as `cancelled` |
+| `204` | jamaah 903 / **inactive** item 103 / 2,000,000, stored `paid` + non-blank `status_note`, verified 306 = 500,000 | D2 manual override wins the breakdown while money stays verified-only; inactive items are included (BR-09) |
+| `205` | jamaah 904 / item 102 / 3,000,000, three pending rows (307, 308, 309) | unpaid obligation with transactions on both sides of a date boundary |
+| `206` | jamaah 902 / item 104 `pilgrim_payment` | a non-Holy-Land category is excluded from every block |
+| audit 1–3 | **two** `correct` rows on payment 301, one on 302 | an `EXISTS` can never duplicate a transaction whose audit trail repeats |
+
+Transaction 308 is `2025-04-30 23:59:59` and 309 is `2025-05-01 00:00:00`, so the April range proves the half-open WIB bound on both sides.
+
+### Reconciliation table
+
+Independent figures were built two ways that share no controller helper: a PHP aggregation over raw `user_payment_obligations` + `payment_transactions` rows, and a correlated `EXISTS` SQL count (a different shape from the controller's joined pre-aggregate).
+
+| Metric | Independent raw SQL / PHP | `data` block | Match |
+| ------ | ------------------------- | ------------ | ----- |
+| `summary.totalObligation` | `8,500,000 + 3,000,000 + 8,500,000 + 2,000,000 + 3,000,000 = 25,000,000` | `25000000` | yes |
+| `summary.totalPaid` (verified only) | `750,000 + 4,250,000 + 3,000,000 + 500,000 = 8,500,000` | `8500000` | yes |
+| `summary.totalOutstanding` | `max(25,000,000 − 8,500,000, 0) = 16,500,000` | `16500000` | yes |
+| `summary.paidPercentage` | `round(8,500,000 / 25,000,000 × 100, 1) = 34.0` | `34` (JSON `34`) | yes |
+| `summary.jamaahCount` | distinct `user_id` = `{901, 902, 903, 904} = 4` | `4` | yes |
+| `summary.transactionCount` | all statuses = `9` | `9` | yes |
+| `statusBreakdown.totalObligations` | `5` | `5` | yes |
+| `statusBreakdown.paid` | `201`→partial, `202`→paid, `203`→unpaid, `204`→**paid (override)**, `205`→unpaid ⇒ `count 2`, `round(2/5×100,1)=40.0` | `{count 2, percentage 40}` | yes |
+| `statusBreakdown.partial` | `count 1`, `20.0` | `{count 1, percentage 20}` | yes |
+| `statusBreakdown.unpaid` | `count 2`, `40.0` | `{count 2, percentage 40}` | yes |
+
+Per-obligation rows also reconcile: `201 → paidAmount 5,000,000 / remainingAmount 3,500,000 / partial`, `202 → 3,000,000 / paid` (pending 304 excluded), `203 → 0 / unpaid` (rejected 305 excluded), `204 → 500,000 / paid` (override), `205 → 0 / unpaid`. Counts sum to `5` and percentages to `100.0`.
+
+### No-double-count proof set
+
+| Check | Result |
+| ----- | ------ |
+| Full page `perPage 50` | `9` returned rows, `9` unique `pt.id`, identical to `SELECT pt.id … ORDER BY pt.paid_at DESC, pt.id DESC` — `COUNT(DISTINCT pt.id) = COUNT(*) = 9` |
+| Per-obligation row counts | `201→2`, `202→2`, `203→1`, `204→1`, `205→3`; sum `9`; each obligation row appears once |
+| Duplicate audit trail | two `correct` rows on `301` still return **one** row with `paymentStatus: "corrected"`; `302` also `corrected`; rejected `305` stays `cancelled` |
+| Money once | sum of returned `amount` = `11,500,000`, equal to the raw `SUM(payment_transactions.amount_idr)` over the category |
+| Filtered totals | for all 14 cases, `pagination.total = COUNT(*)` **and** `= COUNT(DISTINCT pt.id)` under the same predicate |
+| Page boundary | `perPage 8` page 1 → 8 rows of `total 9`, `totalPages 2`; `perPage 5` page 2 → 4 rows |
+| Empty result | both tables `[]`, `totalPages 0`, every card `0`, every percentage `0` |
+| Date boundary | April range returns 308 (`04-30 23:59:59`) and excludes 309 (`05-01 00:00:00`) |
+
+### Filter movement and card invariance
+
+`summary` and `statusBreakdown` were byte-identical to the baseline in **all 14** cases; only the tables moved. Every cell below was also matched against the independent count.
+
+| Case | `transactions` total / rows | `obligations` total / rows |
+| ---- | --------------------------- | ------------------------- |
+| full page (`perPage 50`) | 9 / 9 | 5 / 5 |
+| defaults (`perPage 8`) | 9 / 8 | 5 / 5 |
+| `zone: "A"` | 5 / 5 | 3 / 3 |
+| `zone: "B"` | 4 / 4 | 2 / 2 |
+| `status: "partial"` | 2 / 2 | 1 / 1 |
+| `status: "paid"` | 3 / 3 | 2 / 2 |
+| `status: "unpaid"` | 4 / 4 | 2 / 2 |
+| `searchJamaah: "ahmad"` | 4 / 4 | 2 / 2 |
+| `searchItem: "tenda"` | 3 / 3 | 2 / 2 |
+| `2025-04-01 … 2025-04-30` | 3 / 3 | **5 / 5 (dates ignored)** |
+| `startDate: "2025-05-01"` | 5 / 5 | **5 / 5 (dates ignored)** |
+| zone A + status paid + April | 1 / 1 | 1 / 1 |
+| `perPage 5`, `page 2` | 9 / 4 | 5 / 5 |
+| `obligationPerPage 5`, `obligationPage 2` | 9 / 9 | 5 / 0 |
+
+### Verification
+
+| Check | Expected | Actual |
+| ----- | -------- | ------ |
+| CLI assertion matrix | reconciliation, multiplication, invariance, boundary, leader guard | `206 passed, 0 failed` |
+| Scratch isolation | throwaway database only | `simak_probe_p43` created from `database/schema.sql` and dropped; `SHOW DATABASES LIKE 'simak%'` → only `simak_db` |
+| Temporary probes | outside the repo, then deleted | `%TEMP%/opencode/p43/` (`p43_case.php`, `p43_run.php`, `p43_seed.sql`, session dir) deleted |
+| `php -l controllers/AdminLeaderFinanceController.php` | no syntax error | `No syntax errors detected` |
+| 11 protected checksums in `simak_db` | identical to the 0.1 baseline | identical: `app_settings 2010996451`, `attendances 402448775`, `events 1814920635`, `keberangkatan 2731923509`, `landing_sections 3603662873`, `users 4201796024`, `payment_items 2942867016`, `user_payment_obligations 3542475513`, `payment_transactions 140080092`, `exchange_rates 4050221879`, `organization_transactions 1101286274` |
+| Controller diff | none required | `0` lines changed in this batch |
+| `git status --short` | tracking docs only | `tasks.md` + `implementation-log.md` |
+
+### State after this batch
+
+- **Phase 4 is closed.** `getHolyLandPaymentReport()` is verified end to end: one row per `pt.id` under every filter, verified-only money, obligation-derived breakdown, unfiltered cards, filtered tables, and dates only on transactions.
+- No code, schema, entrypoint, or protected table changed; `simak_db` and all 11 checksums are untouched.
+- The action is still unmounted in `api/admin.php`, so over HTTP it falls through to the legacy `404` until Phase 8.
+
+### Open items
+
+1. Phase 5.1–5.2 — the first shared jamaah payment mutations (IDR path, then SAR/FX).
+2. Phase 8 remains the first entrypoint change and stays additions-only.
