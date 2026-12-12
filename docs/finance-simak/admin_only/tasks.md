@@ -449,11 +449,13 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 
 ## Phase 5 — Shared pilgrim payment and obligation mutations
 
+> Batch note (2026-12-12): 5.1 completed. `recordJamaahPayment()` serves the IDR path for both roles: `getFinanceContext()` resolves the session, `lockObligation()` runs before the balance math, a cross-zone leader is stopped by `requireLeaderZoneMatch()` with `401` `Anda tidak memiliki akses ke data di luar zona Anda.`, and `payment_transactions` receives a `pending` IDR row with all four FX columns `NULL` and a `TRX-YYYYMMDD-NNNN` reference. The overpayment check answers `400` `Nominal pembayaran melebihi sisa kewajiban.` after an explicit rollback, and one `create` / `jamaah_payment` audit row (jamaah zone, `before_values = NULL`, §14.3 snapshot with `status: "pending"`) commits with the row. The returned `obligation.paidAmount` still counts `verified` rows only. SAR fails closed until 5.2 (500, zero writes); `amount` supplied for SAR is still rejected with `amount harus dikosongkan untuk pembayaran SAR.` 106 CLI assertions passed against a throwaway `simak_probe_p51`; all 11 protected checksums match the 0.1 baseline. Evidence in `implementation-log.md`.
+
 ### 5.1 `record_jamaah_payment` — IDR path
-- [ ] Validate `obligationId`, `currency`, `amount`, `paidAt`, `method`, `notes`, `note`; lock the obligation (2.4) before computing remaining balance.
-- [ ] Reject overpayment with `Nominal pembayaran melebihi sisa kewajiban.`; reject `amount` supplied for SAR with `amount harus dikosongkan untuk pembayaran SAR.`
-- [ ] Insert `payment_transactions` with `status = 'pending'`, `currency = 'IDR'`, FX fields `NULL`, `recorded_by` = session actor, generated `TRX-` reference.
-- [ ] Write one audit row (`create`, `jamaah_payment`, zone = jamaah zone, `before_values = NULL`) in the same transaction; return `transaction`, `obligation`, `auditId`.
+- [x] Validate `obligationId`, `currency`, `amount`, `paidAt`, `method`, `notes`, `note`; lock the obligation (2.4) before computing remaining balance.
+- [x] Reject overpayment with `Nominal pembayaran melebihi sisa kewajiban.`; reject `amount` supplied for SAR with `amount harus dikosongkan untuk pembayaran SAR.`
+- [x] Insert `payment_transactions` with `status = 'pending'`, `currency = 'IDR'`, FX fields `NULL`, `recorded_by` = session actor, generated `TRX-` reference.
+- [x] Write one audit row (`create`, `jamaah_payment`, zone = jamaah zone, `before_values = NULL`) in the same transaction; return `transaction`, `obligation`, `auditId`.
 - **Output:** contract §10.1 IDR path, with `obligation.paidAmount` still excluding the new pending row.
 
 ### 5.2 `record_jamaah_payment` — SAR / FX path

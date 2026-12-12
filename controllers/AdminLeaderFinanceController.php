@@ -94,6 +94,12 @@
  * obligation status breakdown, then a filtered transaction page and a filtered
  * obligation page with independent pagination.
  *
+ * Phase 5.1 (tasks.md §5.1, contract §10.1): `recordJamaahPayment()` — the IDR
+ * path of the shared pilgrim payment mutation. The owning obligation is locked
+ * before the remaining-balance check, the new row is stored as `pending` with no
+ * FX snapshot, and exactly one `create` audit row commits with it. The SAR/FX
+ * path stays in sub-phase 5.2.
+ *
  * Reference: docs/finance-simak/admin-leader/api-contract.md §2–§8
  *            docs/finance-simak/admin_only/api-contract.md §3, §5, §10, §13, §14.3
  */
@@ -326,6 +332,10 @@ class AdminLeaderFinanceController
 
   /** Payment currencies (contract §10.1). */
   private const PAYMENT_CURRENCIES = ['IDR', 'SAR'];
+
+  /** The currency sub-phase 5.1 credits; SAR is shipped in sub-phase 5.2. */
+  private const CURRENCY_IDR = 'IDR';
+  private const CURRENCY_SAR = 'SAR';
 
   /** Audit read `entityType` values, `all` plus contract §6.2 (contract §11.1). */
   private const AUDIT_ENTITY_FILTERS = [
@@ -2378,11 +2388,11 @@ class AdminLeaderFinanceController
   /**
    * Fetch the obligation context a payment mutation needs, in one query.
    *
-   * Returns the obligation amount, the sum of its `verified` payments, the
-   * stored status plus `status_note`, the owning jamaah id and zone, and the
-   * payment item id / name / category. `paidAmount` counts `verified` rows only
-   * (decision D5) and `status` is the derived contract §9.3 value, so a manual
-   * override survives the calculation.
+   * Returns the obligation amount, the sum of its `verified` payments, the last
+   * verified payment timestamp, the stored status plus `status_note`, the owning
+   * jamaah id and zone, and the payment item id / name / category. `paidAmount`
+   * counts `verified` rows only (decision D5) and `status` is the derived
+   * contract §9.3 value, so a manual override survives the calculation.
    *
    * Callers must run `lockObligation()` first inside the mutation transaction;
    * this helper only reads the projection.
@@ -2405,12 +2415,13 @@ class AdminLeaderFinanceController
           u.zona AS jamaah_zone,
           pi.name AS payment_item_name,
           pi.category AS payment_item_category,
-          COALESCE(paid.verified_amount, 0) AS paid_amount
+          COALESCE(paid.verified_amount, 0) AS paid_amount,
+          paid.last_paid_at AS last_paid_at
         FROM user_payment_obligations upo
         INNER JOIN users u ON u.id = upo.user_id
         INNER JOIN payment_items pi ON pi.id = upo.payment_item_id
         LEFT JOIN (
-          SELECT obligation_id, SUM(amount_idr) AS verified_amount
+          SELECT obligation_id, SUM(amount_idr) AS verified_amount, MAX(paid_at) AS last_paid_at
           FROM payment_transactions
           WHERE status = :verified_status
           GROUP BY obligation_id
@@ -2449,6 +2460,8 @@ class AdminLeaderFinanceController
       'storedStatus' => $storedStatus,
       'statusNote' => $statusNote,
       'dueDate' => $this->formatDateOnly($row['due_date'] ?? null),
+      // 3. the last verified payment date ignores every pending/rejected row
+      'lastPaidAt' => $this->formatWibTimestamp($row['last_paid_at'] ?? null),
     ];
   }
 
@@ -7389,6 +7402,265 @@ class AdminLeaderFinanceController
       'lastPaymentAt' => $paidAmount > 0
         ? $this->formatWibTimestamp($row['last_paid_at'])
         : null,
+    ];
+  }
+
+  // =========================================================================
+  // MUTATION: PILGRIM PAYMENT (tasks.md §5.1, contract §10.1)
+  // =========================================================================
+
+  /**
+   * Record one IDR pilgrim payment (contract §10.1, FR-10–FR-15, FR-19).
+   *
+   * Both roles own this action, so the caller is resolved through
+   * `getFinanceContext()` and a leader stays inside the session zone: the
+   * owning jamaah's `users.zona` is compared with `requireLeaderZoneMatch()`
+   * before any write. The new row is always `pending`, so `paidAmount` keeps
+   * counting `verified` rows only and the returned obligation may still show
+   * the pre-payment amounts (the example in §10.1 does exactly that).
+   *
+   * Field order follows D15: target id + existence → currency → amount → text
+   * → date. The remaining-balance guard needs the locked obligation, so the
+   * overpayment `400` is answered after `lockObligation()` and an explicit
+   * rollback — nothing is written when it fires.
+   */
+  public function recordJamaahPayment($data)
+  {
+    // 0. a missing body must behave like an empty one, never a type error
+    $data = is_array($data) ? $data : [];
+
+    // 1. resolve the caller from the session; the scope is server-built only
+    $errors = [];
+    $context = $this->getFinanceContext([], $errors);
+    $scope = $context['scope'];
+
+    // 2. validate the target first, then the enums, amount, text, and date
+    $obligationId = $this->validateObligationId($data, $errors);
+    $this->assertObligationExists($obligationId, $errors);
+    $currency = $this->validatePaymentCurrency($data, $errors);
+    $amount = null;
+
+    if ($currency === self::CURRENCY_SAR) {
+      // 2a. the IDR credit must be omitted on a SAR payment (contract §10.1)
+      $this->assertAmountOmitted($data, 'amount', $errors);
+    } else {
+      $amount = $this->assertIdrAmount($data, 'amount', true, $errors);
+    }
+
+    $method = $this->validateMethod($data, $errors);
+    $notes = $this->validateNotes($data, $errors);
+    $note = $this->validateNote($data, false, $errors);
+    $paidAt = $this->validatePaidAt($data, $errors, true);
+    $this->assertValidInput($errors);
+
+    // 3. sub-phase 5.1 ships the IDR path only; a SAR credit fails closed
+    if ($currency !== self::CURRENCY_IDR) {
+      error_log('recordJamaahPayment(): the SAR path is not implemented yet (sub-phase 5.2).');
+      $this->respond(500, 'error', self::MSG_SERVER_ERROR);
+    }
+
+    try {
+      // 4. one transaction owns the payment and its single audit row
+      $this->beginMutation();
+
+      // 5. lock the owning obligation before any balance calculation
+      $lockedObligation = $this->lockObligation($obligationId);
+
+      if ($lockedObligation === null) {
+        // the row disappeared between the existence check and the lock
+        $this->rollbackMutation();
+        $this->collectError($errors, 'obligationId', self::MSG_OBLIGATION_NOT_FOUND, self::VALIDATION_STAGE_TARGET);
+        $this->assertValidInput($errors);
+      }
+
+      // 6. read the obligation context from the locked row
+      $obligation = $this->fetchObligationContext($obligationId);
+
+      if ($obligation === null) {
+        throw new RuntimeException('recordJamaahPayment(): locked obligation could not be read back');
+      }
+
+      // 7. a leader may only pay for a jamaah inside the session zone
+      if (
+        ($scope['zoneLocked'] ?? false) === true
+        && $this->trimOrNull($obligation['jamaahZone']) !== $this->trimOrNull($scope['zone'] ?? null)
+      ) {
+        // respond() refuses to emit with an open transaction, so close it first
+        $this->rollbackMutation();
+        $this->requireLeaderZoneMatch($scope, $obligation['jamaahZone']);
+      }
+
+      // 8. the locked remaining balance is the overpayment ceiling (§10.1)
+      if ($amount > $obligation['remainingAmount']) {
+        $this->rollbackMutation();
+        $this->collectError($errors, 'amount', self::MSG_AMOUNT_OVERPAYMENT, self::VALIDATION_STAGE_AMOUNT);
+        $this->assertValidInput($errors);
+      }
+
+      // 9. insert the pending IDR credit with a server-generated TRX reference
+      $transactionId = 0;
+
+      $referenceNo = $this->withReferenceRetry(
+        self::REFERENCE_TABLE_JAMAAH,
+        self::REFERENCE_PREFIX_JAMAAH,
+        $paidAt,
+        function ($referenceNo) use ($obligationId, $obligation, $amount, $method, $paidAt, $notes, $context, &$transactionId) {
+          $insert = $this->conn->prepare(
+            'INSERT INTO payment_transactions
+              (obligation_id, user_id, reference_no, amount_idr, currency,
+                original_currency, original_amount, exchange_rate, exchange_rate_date,
+                method, paid_at, status, notes, recorded_by)
+            VALUES
+              (:obligation_id, :user_id, :reference_no, :amount_idr, :currency,
+                NULL, NULL, NULL, NULL, :method, :paid_at, :status, :notes, :recorded_by)'
+          );
+
+          $insert->bindValue(':obligation_id', (int) $obligationId, PDO::PARAM_INT);
+          $insert->bindValue(':user_id', (int) $obligation['userId'], PDO::PARAM_INT);
+          $insert->bindValue(':reference_no', $referenceNo, PDO::PARAM_STR);
+          $insert->bindValue(':amount_idr', (int) $amount, PDO::PARAM_INT);
+          $insert->bindValue(':currency', self::CURRENCY_IDR, PDO::PARAM_STR);
+          $insert->bindValue(':method', $method, $method === null ? PDO::PARAM_NULL : PDO::PARAM_STR);
+          $insert->bindValue(':paid_at', $paidAt, PDO::PARAM_STR);
+          $insert->bindValue(':status', self::PAYMENT_STATUS_PENDING, PDO::PARAM_STR);
+          $insert->bindValue(':notes', $notes, $notes === null ? PDO::PARAM_NULL : PDO::PARAM_STR);
+          $insert->bindValue(':recorded_by', (int) ($context['user']['id'] ?? 0), PDO::PARAM_INT);
+          $insert->execute();
+
+          $transactionId = (int) $this->conn->lastInsertId();
+        }
+      );
+
+      if ($transactionId <= 0) {
+        throw new RuntimeException('recordJamaahPayment(): transaction insert returned no row id');
+      }
+
+      // 10. read the stored row back so the payload and the snapshot agree
+      $transactionRow = $this->fetchOneRow(
+        'SELECT
+            pt.id, pt.obligation_id, pt.user_id, pt.reference_no, pt.amount_idr,
+            pt.currency, pt.original_currency, pt.original_amount, pt.exchange_rate,
+            pt.exchange_rate_date, pt.method, pt.paid_at, pt.status, pt.notes, pt.recorded_by,
+            recorder.nama_lengkap AS recorded_by_name,
+            pi.id AS payment_item_id,
+            pi.name AS payment_item_name,
+            pi.category AS payment_item_category
+          FROM payment_transactions pt
+          INNER JOIN user_payment_obligations upo ON upo.id = pt.obligation_id
+          INNER JOIN payment_items pi ON pi.id = upo.payment_item_id
+          LEFT JOIN users recorder ON recorder.id = pt.recorded_by
+          WHERE pt.id = :transaction_id
+          LIMIT 1',
+        ['transaction_id' => $transactionId]
+      );
+
+      if ($transactionRow === null) {
+        throw new RuntimeException('recordJamaahPayment(): inserted payment could not be read back');
+      }
+
+      // 11. one create audit row: jamaah zone, TRX reference, no before snapshot
+      $auditId = $this->insertFinanceAuditLog(
+        $context,
+        self::AUDIT_ACTION_CREATE,
+        self::AUDIT_ENTITY_JAMAAH_PAYMENT,
+        $transactionId,
+        $this->resolveAuditReferenceNo(self::AUDIT_ENTITY_JAMAAH_PAYMENT, $transactionRow),
+        $obligation['jamaahZone'],
+        null,
+        $this->buildJamaahPaymentSnapshot($transactionRow, false),
+        $note
+      );
+
+      // 12. the payment only exists once the audit row commits too
+      $this->commitMutation();
+
+      $this->respond(
+        200,
+        'success',
+        'Pembayaran jamaah berhasil dicatat.',
+        [
+          'capabilities' => $context['capabilities'],
+          'scope' => $scope,
+          'transaction' => $this->buildRecordedJamaahPaymentPayload($transactionRow),
+          'obligation' => $this->buildObligationSummaryPayload($obligation),
+          'auditId' => $auditId,
+        ]
+      );
+    } catch (Throwable $e) {
+      $this->rollbackMutation();
+      $this->respondServerError('Failed to record the jamaah payment', $e);
+    }
+  }
+
+  /**
+   * Shape one recorded payment as the contract §10.1 `transaction` block.
+   *
+   * Keys are `id`, `referenceNo`, `obligationId`, `userId`, `paymentItemId`,
+   * `paymentItemName`, `category`, `amount`, `currency`, the four FX fields,
+   * `method`, `paidAt`, `status`, `notes`, and `recordedBy`. The IDR path stores
+   * no FX snapshot, so those fields emit `null`; `status` is the transaction
+   * badge (`pending` for a fresh row), never the obligation status.
+   *
+   * @param array<string,mixed> $row joined `payment_transactions` row
+   * @return array<string,mixed>
+   */
+  private function buildRecordedJamaahPaymentPayload(array $row)
+  {
+    $originalCurrency = $this->nullIfBlank($row['original_currency']);
+    $originalCurrency = $originalCurrency === null ? null : strtoupper($originalCurrency);
+    $hasForeignAmount = $originalCurrency !== null;
+
+    return [
+      'id' => (int) $row['id'],
+      'referenceNo' => (string) $row['reference_no'],
+      'obligationId' => (int) $row['obligation_id'],
+      'userId' => (int) $row['user_id'],
+      'paymentItemId' => (int) $row['payment_item_id'],
+      'paymentItemName' => (string) $row['payment_item_name'],
+      'category' => (string) $row['payment_item_category'],
+      'amount' => $this->toIdrInt($row['amount_idr'], 'recorded payment amount'),
+      'currency' => self::CURRENCY_IDR,
+      'originalCurrency' => $originalCurrency,
+      'originalAmount' => $hasForeignAmount
+        ? $this->toDecimalFloat($row['original_amount'], 2)
+        : null,
+      'exchangeRate' => $hasForeignAmount
+        ? $this->toDecimalFloat($row['exchange_rate'], 4)
+        : null,
+      'exchangeRateDate' => $hasForeignAmount
+        ? $this->formatDateOnly($row['exchange_rate_date'])
+        : null,
+      'method' => $this->nullIfBlank($row['method']),
+      'paidAt' => $this->formatWibTimestamp($row['paid_at']),
+      'status' => $this->normalizeTransactionStatus(self::STATUS_SOURCE_JAMAAH, $row['status']),
+      'notes' => $this->nullIfBlank($row['notes']),
+      'recordedBy' => $this->nullIfBlank($row['recorded_by_name']),
+    ];
+  }
+
+  /**
+   * Shape the contract §7.2 `ObligationSummary` block from the locked context.
+   *
+   * A fresh payment is `pending`, so `paidAmount` still sums `verified` rows
+   * only and `remainingAmount` / `status` deliberately keep their pre-payment
+   * values; `verify_jamaah_payment` returns the recalculated obligation.
+   *
+   * @param array<string,mixed> $obligation `fetchObligationContext()` result
+   * @return array<string,mixed>
+   */
+  private function buildObligationSummaryPayload(array $obligation)
+  {
+    return [
+      'id' => (int) $obligation['obligationId'],
+      'paymentItemId' => (int) $obligation['paymentItemId'],
+      'paymentItemName' => (string) $obligation['paymentItemName'],
+      'category' => (string) $obligation['paymentItemCategory'],
+      'amount' => $obligation['amount'],
+      'paidAmount' => $obligation['paidAmount'],
+      'remainingAmount' => $obligation['remainingAmount'],
+      'status' => $obligation['status'],
+      'dueDate' => $obligation['dueDate'],
+      'lastPaymentAt' => $obligation['lastPaidAt'],
     ];
   }
 }
