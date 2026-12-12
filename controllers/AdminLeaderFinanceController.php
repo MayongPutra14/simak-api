@@ -102,6 +102,12 @@
  * `SAR`→`IDR` snapshot on the transaction and fails closed to
  * `errors.exchangeRate` when no rate exists.
  *
+ * Phase 5.3 (tasks.md §5.3, contract §10.2): `updateJamaahPayment()` — the shared
+ * correction. A rejected row is immutable, a verified row stays money-effective
+ * and reads emit `corrected`, `SAR → SAR` keeps the frozen rate, `IDR → SAR`
+ * needs a fresh snapshot, `SAR → IDR` clears the FX columns, and one `correct`
+ * audit row carries the full before/after snapshots.
+ *
  * Reference: docs/finance-simak/admin-leader/api-contract.md §2–§8
  *            docs/finance-simak/admin_only/api-contract.md §3, §5, §10, §13, §14.3
  */
@@ -4318,8 +4324,12 @@ class AdminLeaderFinanceController
   }
 
   /**
-   * Confirm a pilgrim payment exists and return its id, obligation, owner, and
-   * stored status.
+   * Confirm a pilgrim payment exists and return the columns a correction needs.
+   *
+   * Returns the ids, the stored status, and the mutable fields (credit, stored
+   * currency, the frozen FX snapshot, `method`, `paid_at`, `notes`, reference).
+   * The existence read is not authoritative for the mutation; the action locks
+   * the row through §2.4 before writing.
    *
    * @return array<string,mixed>|null
    */
@@ -4330,7 +4340,9 @@ class AdminLeaderFinanceController
     }
 
     $row = $this->fetchOneRow(
-      'SELECT id, obligation_id, user_id, status
+      'SELECT id, obligation_id, user_id, reference_no, amount_idr, currency,
+          original_currency, original_amount, exchange_rate, exchange_rate_date,
+          method, paid_at, status, notes
         FROM payment_transactions
         WHERE id = :transaction_id
         LIMIT 1',
@@ -7616,6 +7628,314 @@ class AdminLeaderFinanceController
     }
   }
 
+  // =========================================================================
+  // MUTATION: PILGRIM PAYMENT CORRECTION (tasks.md §5.3, contract §10.2)
+  // =========================================================================
+
+  /**
+   * Correct one existing pilgrim payment (contract §10.2, FR-57–FR-59, BR-16).
+   *
+   * Both roles own this action, so the caller is resolved through
+   * `getFinanceContext()` and a leader may only correct a payment whose owning
+   * jamaah sits in the session zone (`requireLeaderZoneMatch()`).
+   *
+   * A `rejected` row is immutable. A `verified` row stays `verified` in the
+   * source table, so it remains money-effective and later reads derive the
+   * `corrected` badge from the `correct` audit row written here (D5). The
+   * obligation status is re-derived from the verified money with any manual
+   * override (`status_note` non-blank) preserved; `paidAmount` and
+   * `remainingAmount` are derived columns, never stored.
+   *
+   * The currency transition decides the credit: `SAR → SAR` reuses the frozen
+   * `exchange_rate` / `exchange_rate_date` and only recomputes `amount`,
+   * `IDR → SAR` needs a fresh verified snapshot (D6/D7), and `SAR → IDR`
+   * requires `amount` and clears the four FX columns.
+   *
+   * Field order follows D15: target id + existence → currency → amount →
+   * rate → text → date. The overpayment ceiling excludes this row's own
+   * previous verified credit, so a correction is measured against the money the
+   * other rows already contributed.
+   */
+  public function updateJamaahPayment($data)
+  {
+    // 0. a missing body must behave like an empty one, never a type error
+    $data = is_array($data) ? $data : [];
+
+    // 1. resolve the caller from the session; the scope is server-built only
+    $errors = [];
+    $context = $this->getFinanceContext([], $errors);
+    $scope = $context['scope'];
+
+    // 2. validate the target first: the row must exist and must be editable
+    $transactionId = $this->validateTransactionId($data, $errors);
+    $existing = $this->assertJamaahPaymentExists($transactionId, $errors);
+
+    if ($existing !== null) {
+      $this->assertJamaahPaymentEditable($existing, $errors);
+    }
+
+    // 3. the stored row decides the default currency of the correction
+    $storedCurrency = $existing === null
+      ? self::CURRENCY_IDR
+      : $this->resolveStoredPaymentCurrency($existing);
+
+    // 4. validate the enums, then the conditional amount shape of the result
+    $currency = $this->validatePaymentCurrency($data, $errors, false);
+    $currency = $currency === null ? $storedCurrency : $currency;
+
+    $amount = null;
+    $originalAmount = null;
+    $sarSnapshot = null;
+
+    if ($currency === self::CURRENCY_SAR) {
+      // 4a. a SAR correction carries the foreign amount, never an IDR amount
+      $this->assertAmountOmitted($data, 'amount', $errors);
+      $originalAmount = $this->assertSarAmount($data, 'originalAmount', true, $errors);
+
+      // 4b. only a transition into SAR needs a fresh rate; SAR → SAR keeps the frozen one
+      if ($storedCurrency !== self::CURRENCY_SAR && $errors === []) {
+        $sarSnapshot = $this->requireSarRate($errors);
+      }
+    } else {
+      // 4c. SAR → IDR has no foreign amount left, so the IDR credit is required
+      $amountRequired = $storedCurrency === self::CURRENCY_SAR;
+      $amount = $this->assertIdrAmount($data, 'amount', $amountRequired, $errors);
+    }
+
+    // 4d. text fields are merged later: an absent key keeps the stored value
+    $methodProvided = array_key_exists('method', $data);
+    $notesProvided = array_key_exists('notes', $data);
+    $method = $methodProvided ? $this->validateMethod($data, $errors) : null;
+    $notes = $notesProvided ? $this->validateNotes($data, $errors) : null;
+
+    // 4e. a correction always needs its reason; `paidAt` defaults to the stored value
+    $note = $this->validateNote($data, true, $errors);
+    $paidAt = $this->validatePaidAt($data, $errors, false);
+    $this->assertValidInput($errors);
+
+    try {
+      // 5. one transaction owns the correction and its single audit row
+      $this->beginMutation();
+
+      // 6. lock the payment before reading its before snapshot
+      $lockedPayment = $this->lockJamaahPayment($transactionId);
+
+      if ($lockedPayment === null) {
+        // the row disappeared between the existence check and the lock
+        $this->rollbackMutation();
+        $this->collectError($errors, 'transactionId', self::MSG_TRANSACTION_NOT_FOUND, self::VALIDATION_STAGE_TARGET);
+        $this->assertValidInput($errors);
+      }
+
+      // 7. re-check the rejected guard on the locked row; the pre-check is not authoritative
+      if (!$this->assertJamaahPaymentEditable($lockedPayment, $errors)) {
+        $this->rollbackMutation();
+        $this->assertValidInput($errors);
+      }
+
+      // 8. lock the owning obligation before any balance calculation
+      $obligationId = (int) $lockedPayment['obligation_id'];
+      $lockedObligation = $this->lockObligation($obligationId);
+
+      if ($lockedObligation === null) {
+        throw new RuntimeException('updateJamaahPayment(): locked obligation could not be found');
+      }
+
+      $obligation = $this->fetchObligationContext($obligationId);
+
+      if ($obligation === null) {
+        throw new RuntimeException('updateJamaahPayment(): locked obligation could not be read back');
+      }
+
+      // 9. a leader may only correct a payment inside the session zone
+      if (
+        ($scope['zoneLocked'] ?? false) === true
+        && $this->trimOrNull($obligation['jamaahZone']) !== $this->trimOrNull($scope['zone'] ?? null)
+      ) {
+        // respond() refuses to emit with an open transaction, so close it first
+        $this->rollbackMutation();
+        $this->requireLeaderZoneMatch($scope, $obligation['jamaahZone']);
+      }
+
+      // 10. the before snapshot is read from the locked row (auto-detects an earlier correction)
+      $before = $this->buildJamaahPaymentSnapshot($lockedPayment);
+
+      // 11. merge the untouched fields with the stored values, then the FX snapshot
+      $storedAmount = $this->toIdrInt($lockedPayment['amount_idr'], 'Stored payment amount');
+      $method = $methodProvided ? $method : $this->nullIfBlank($lockedPayment['method']);
+      $notes = $notesProvided ? $notes : $this->nullIfBlank($lockedPayment['notes']);
+      $paidAt = $paidAt === null ? $lockedPayment['paid_at'] : $paidAt;
+
+      $originalCurrency = null;
+      $exchangeRate = null;
+      $exchangeRateDate = null;
+
+      if ($currency === self::CURRENCY_SAR) {
+        if ($storedCurrency === self::CURRENCY_SAR) {
+          // 11a. frozen snapshot: a SAR → SAR correction never fetches a new rate
+          $storedRate = $this->toDecimalFloat($lockedPayment['exchange_rate'], 4);
+          $storedRateDate = $this->formatDateOnly($lockedPayment['exchange_rate_date']);
+
+          if ($storedRate === null || $storedRateDate === null) {
+            // a legacy SAR row without a frozen rate cannot be corrected safely (D7)
+            $this->rollbackMutation();
+            $this->collectError($errors, 'exchangeRate', self::MSG_EXCHANGE_RATE, self::VALIDATION_STAGE_RATE);
+            $this->assertValidInput($errors);
+          }
+
+          $sarSnapshot = ['rate' => $storedRate, 'rateDate' => $storedRateDate];
+        }
+
+        // 11b. SAR → SAR and IDR → SAR both freeze the rate on the row
+        $originalCurrency = self::CURRENCY_SAR;
+        $exchangeRate = $sarSnapshot['rate'];
+        $exchangeRateDate = $sarSnapshot['rateDate'];
+        $amount = $this->computeIdrFromSar($originalAmount, $exchangeRate);
+      } else {
+        // 11c. SAR → IDR clears every FX field; IDR → IDR keeps the stored credit
+        $amount = $amount === null ? $storedAmount : $amount;
+      }
+
+      // 12. the overpayment ceiling ignores this row's own verified credit
+      $excludedPaidAmount = $lockedPayment['status'] === self::PAYMENT_STATUS_VERIFIED
+        ? max($obligation['paidAmount'] - $storedAmount, 0)
+        : $obligation['paidAmount'];
+      $availableAmount = max($obligation['amount'] - $excludedPaidAmount, 0);
+
+      if ($amount > $availableAmount) {
+        $this->rollbackMutation();
+        $this->collectError($errors, 'amount', self::MSG_AMOUNT_OVERPAYMENT, self::VALIDATION_STAGE_AMOUNT);
+        $this->assertValidInput($errors);
+      }
+
+      // 13. rewrite the credit and the FX snapshot; the stored status is never touched
+      $update = $this->conn->prepare(
+        'UPDATE payment_transactions
+          SET amount_idr = :amount_idr,
+            currency = :currency,
+            original_currency = :original_currency,
+            original_amount = :original_amount,
+            exchange_rate = :exchange_rate,
+            exchange_rate_date = :exchange_rate_date,
+            method = :method,
+            paid_at = :paid_at,
+            notes = :notes
+          WHERE id = :transaction_id'
+      );
+      $update->bindValue(':amount_idr', (int) $amount, PDO::PARAM_INT);
+      $update->bindValue(':currency', self::CURRENCY_IDR, PDO::PARAM_STR);
+      $update->bindValue(':original_currency', $originalCurrency, $originalCurrency === null ? PDO::PARAM_NULL : PDO::PARAM_STR);
+      $update->bindValue(':original_amount', $originalAmount, $originalAmount === null ? PDO::PARAM_NULL : PDO::PARAM_STR);
+      $update->bindValue(':exchange_rate', $exchangeRate, $exchangeRate === null ? PDO::PARAM_NULL : PDO::PARAM_STR);
+      $update->bindValue(':exchange_rate_date', $exchangeRateDate, $exchangeRateDate === null ? PDO::PARAM_NULL : PDO::PARAM_STR);
+      $update->bindValue(':method', $method, $method === null ? PDO::PARAM_NULL : PDO::PARAM_STR);
+      $update->bindValue(':paid_at', $paidAt, PDO::PARAM_STR);
+      $update->bindValue(':notes', $notes, $notes === null ? PDO::PARAM_NULL : PDO::PARAM_STR);
+      $update->bindValue(':transaction_id', (int) $transactionId, PDO::PARAM_INT);
+      $update->execute();
+
+      // 14. re-derive the obligation status from the verified money (override wins)
+      $newPaidAmount = $lockedPayment['status'] === self::PAYMENT_STATUS_VERIFIED
+        ? $excludedPaidAmount + $amount
+        : $obligation['paidAmount'];
+      $derivedStatus = $this->normalizeObligationStatus(
+        $obligation['amount'],
+        $newPaidAmount,
+        $obligation['storedStatus'],
+        $obligation['statusNote']
+      );
+
+      if ($derivedStatus !== $obligation['storedStatus']) {
+        $statusUpdate = $this->conn->prepare(
+          'UPDATE user_payment_obligations
+            SET status = :status
+            WHERE id = :obligation_id'
+        );
+        $statusUpdate->bindValue(':status', $derivedStatus, PDO::PARAM_STR);
+        $statusUpdate->bindValue(':obligation_id', (int) $obligationId, PDO::PARAM_INT);
+        $statusUpdate->execute();
+      }
+
+      // 15. read the corrected row and the re-derived obligation back
+      $transactionRow = $this->fetchOneRow(
+        'SELECT
+            pt.id, pt.obligation_id, pt.user_id, pt.reference_no, pt.amount_idr,
+            pt.currency, pt.original_currency, pt.original_amount, pt.exchange_rate,
+            pt.exchange_rate_date, pt.method, pt.paid_at, pt.status, pt.notes, pt.recorded_by,
+            recorder.nama_lengkap AS recorded_by_name,
+            pi.id AS payment_item_id,
+            pi.name AS payment_item_name,
+            pi.category AS payment_item_category
+          FROM payment_transactions pt
+          INNER JOIN user_payment_obligations upo ON upo.id = pt.obligation_id
+          INNER JOIN payment_items pi ON pi.id = upo.payment_item_id
+          LEFT JOIN users recorder ON recorder.id = pt.recorded_by
+          WHERE pt.id = :transaction_id
+          LIMIT 1',
+        ['transaction_id' => (int) $transactionId]
+      );
+
+      if ($transactionRow === null) {
+        throw new RuntimeException('updateJamaahPayment(): corrected payment could not be read back');
+      }
+
+      $updatedObligation = $this->fetchObligationContext($obligationId);
+
+      if ($updatedObligation === null) {
+        throw new RuntimeException('updateJamaahPayment(): recalculated obligation could not be read back');
+      }
+
+      // 16. one correct audit row: jamaah zone, TRX reference, full before/after
+      $auditId = $this->insertFinanceAuditLog(
+        $context,
+        self::AUDIT_ACTION_CORRECT,
+        self::AUDIT_ENTITY_JAMAAH_PAYMENT,
+        (int) $transactionId,
+        $this->resolveAuditReferenceNo(self::AUDIT_ENTITY_JAMAAH_PAYMENT, $transactionRow),
+        $obligation['jamaahZone'],
+        $before,
+        $this->buildJamaahPaymentSnapshot($transactionRow, true),
+        $note
+      );
+
+      // 17. the correction only exists once the audit row commits too
+      $this->commitMutation();
+
+      $this->respond(200, 'success', 'Pembayaran jamaah berhasil diperbarui.', [
+        'capabilities' => $context['capabilities'],
+        'scope' => $scope,
+        'transaction' => $this->buildRecordedJamaahPaymentPayload($transactionRow, true),
+        'obligation' => $this->buildObligationSummaryPayload($updatedObligation),
+        'auditId' => $auditId,
+      ]);
+    } catch (Throwable $e) {
+      $this->rollbackMutation();
+      $this->respondServerError('Failed to update the jamaah payment', $e);
+    }
+  }
+
+  /**
+   * Resolve the effective currency of a stored pilgrim payment.
+   *
+   * A SAR payment stores its IDR credit in `currency = 'IDR'` and keeps the
+   * foreign origin in `original_currency = 'SAR'`, so the frozen FX snapshot is
+   * the authority. A row without a foreign origin is a plain IDR credit.
+   *
+   * @param array<string,mixed> $row `payment_transactions` row
+   * @return string `IDR` or `SAR`
+   */
+  private function resolveStoredPaymentCurrency(array $row)
+  {
+    $currency = strtoupper((string) ($this->nullIfBlank($row['currency'] ?? null) ?? self::CURRENCY_IDR));
+    $originalCurrency = strtoupper((string) ($this->nullIfBlank($row['original_currency'] ?? null) ?? ''));
+
+    if ($currency === self::CURRENCY_SAR || $originalCurrency === self::CURRENCY_SAR) {
+      return self::CURRENCY_SAR;
+    }
+
+    return self::CURRENCY_IDR;
+  }
+
   /**
    * Shape one recorded payment as the contract §10.1 `transaction` block.
    *
@@ -7623,12 +7943,14 @@ class AdminLeaderFinanceController
    * `paymentItemName`, `category`, `amount`, `currency`, the four FX fields,
    * `method`, `paidAt`, `status`, `notes`, and `recordedBy`. The IDR path stores
    * no FX snapshot, so those fields emit `null`; `status` is the transaction
-   * badge (`pending` for a fresh row), never the obligation status.
+   * badge (`pending` for a fresh row, `corrected` for a corrected verified row),
+   * never the obligation status.
    *
-   * @param array<string,mixed> $row joined `payment_transactions` row
+   * @param array<string,mixed> $row           joined `payment_transactions` row
+   * @param bool                $hasCorrection `true` for the response of a correction
    * @return array<string,mixed>
    */
-  private function buildRecordedJamaahPaymentPayload(array $row)
+  private function buildRecordedJamaahPaymentPayload(array $row, $hasCorrection = false)
   {
     $originalCurrency = $this->nullIfBlank($row['original_currency']);
     $originalCurrency = $originalCurrency === null ? null : strtoupper($originalCurrency);
@@ -7656,7 +7978,11 @@ class AdminLeaderFinanceController
         : null,
       'method' => $this->nullIfBlank($row['method']),
       'paidAt' => $this->formatWibTimestamp($row['paid_at']),
-      'status' => $this->normalizeTransactionStatus(self::STATUS_SOURCE_JAMAAH, $row['status']),
+      'status' => $this->normalizeTransactionStatus(
+        self::STATUS_SOURCE_JAMAAH,
+        $row['status'],
+        $hasCorrection === true
+      ),
       'notes' => $this->nullIfBlank($row['notes']),
       'recordedBy' => $this->nullIfBlank($row['recorded_by_name']),
     ];
