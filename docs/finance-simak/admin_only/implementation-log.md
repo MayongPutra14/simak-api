@@ -2,7 +2,7 @@
 
 **Purpose:** chronological, technical record of the PHP backend work for the fourteen Phase 2 finance actions: five admin-only actions, eight role-scoped mutations shared with Leader, and one shared audit-log read. This file is the raw material for the Frontend API reference, so every entry must keep exact action names, request fields, defaults, response keys, ordering rules, Indonesian error copy, audit snapshot keys, and verification evidence.
 
-**Status:** Phase 2.1–2.6 complete (2026-12-11); Phase 3.1–3.2 complete (2026-12-12). `finance_audit_logs` exists locally (0 rows in `simak_db`), the full Phase 2 `capabilities` block ships on every `200`, `requireAdminAction()` answers the contract `401`, the shared mutation transaction skeleton is in place, the audit authority (snapshots, canonical resolvers, atomic writer, D4 lookup) and the four row locks are proven, and the FX gateway, amount helpers, `TRX-`/`ORG-` reference generators, and the full §0.C validator set with D15 precedence are in. `getPaymentItems()` and `createPaymentItem()` now serve the design 01 list and create flow. No protected table, entrypoint, or frozen controller changed. Phase 3.3–3.5 is next.
+**Status:** Phase 2.1–2.6 complete (2026-12-11); Phase 3.1–3.4 complete (2026-12-12). `finance_audit_logs` exists locally (0 rows in `simak_db`), the full Phase 2 `capabilities` block ships on every `200`, `requireAdminAction()` answers the contract `401`, the shared mutation transaction skeleton is in place, the audit authority (snapshots, canonical resolvers, atomic writer, D4 lookup) and the four row locks are proven, and the FX gateway, amount helpers, `TRX-`/`ORG-` reference generators, and the full §0.C validator set with D15 precedence are in. `getPaymentItems()` and `createPaymentItem()` serve the design 01 list and create flow; `updatePaymentItem()` and `setPaymentItemActive()` now serve the edit and deactivate/reactivate flows. No protected table, entrypoint, or frozen controller changed. Phase 3.5 is next.
 
 **Contract:** `docs/finance-simak/admin_only/api-contract.md` (§1–§16)
 **Task plan:** `docs/finance-simak/admin_only/tasks.md` (Phases 0–10)
@@ -58,7 +58,7 @@
 | 0 — Pre-flight and decision lock | 0.1–0.2 | **Complete 2026-12-11.** Baseline frozen (0.1), D1–D16 + mount table + freeze list + §0.G locked (0.2) |
 | 1 — Database audit and DDL confirmation | 1.1–1.6 | **Complete 2026-12-10.** 1.2 approved, DDL appended/applied, 11 protected checksums unchanged |
 | 2 — Controller foundation and atomic audit helper | 2.1–2.6 | **Complete 2026-12-11.** 2.1–2.4 capabilities, admin guard, transaction skeleton, audit snapshots/writer, row locks and target resolvers. 2.5–2.6 FX gateway, amount helpers, `TRX-`/`ORG-` references, and the full §0.C validator set with D15 precedence |
-| 3 — Admin-only payment item endpoints | 3.1–3.5 | **In progress 2026-12-12.** 3.1 `getPaymentItems()` and 3.2 `createPaymentItem()` complete; 3.3–3.5 pending |
+| 3 — Admin-only payment item endpoints | 3.1–3.5 | **In progress 2026-12-12.** 3.1 `getPaymentItems()`, 3.2 `createPaymentItem()`, 3.3 `updatePaymentItem()`, and 3.4 `setPaymentItemActive()` complete; 3.5 pending |
 | 4 — Admin-only Holy Land payment report | 4.1–4.3 | Not started |
 | 5 — Shared pilgrim payment and obligation mutations | 5.1–5.5 | Not started |
 | 6 — Shared organization cash mutations | 6.1–6.3 | Not started |
@@ -922,3 +922,93 @@ Verdict: `0 differences outside capabilities`.
 1. Phase 3.3 — `update_payment_item` with a full before/after snapshot and `obligationImpact { updatedCount: 0, preservedCount }` (D11).
 2. Phase 3.4 — `set_payment_item_active` with the D4 idempotent no-op and `deactivate` / `reactivate` audit types.
 3. Phase 3.5 — admin/leader CLI matrix for 3.1–3.4 plus the `summary` / `assignment` / `obligationImpact` reconciliation.
+
+---
+
+## Phase 3.3–3.4 — Payment item update and deactivate/reactivate
+
+**Date:** 2026-12-12
+**Runtime:** PHP `8.2.12` (CLI), MariaDB `10.4.32-MariaDB`, scratch database `simak_probe_p33` imported from `database/schema.sql`; the live `simak_db` was opened read-only for `CHECKSUM TABLE` and a row-count check.
+**Scope:** `controllers/AdminLeaderFinanceController.php` only. No schema change, no entrypoint change, no change to `controllers/ExchangeRateService.php` or any frozen controller.
+
+### Files touched
+
+| File | Change |
+| ---- | ------ |
+| `controllers/AdminLeaderFinanceController.php` | `+273 / -1`: `updatePaymentItem()`, `setPaymentItemActive()`, and the payment-item section banner now covering §3.1–§3.4 |
+| `docs/finance-simak/admin_only/tasks.md` | 3.3 / 3.4 checked off plus the Phase 3 batch note |
+| `docs/finance-simak/admin_only/implementation-log.md` | this entry, the status line, and the Phase 3 progress row |
+
+### What changed
+
+**`updatePaymentItem($data)` (contract §8.3).** Resolves the caller with `getFinanceContext()`, then `requireAdminAction()`; a leader on `leader.php` receives `401` `Aksi ini hanya dapat diakses oleh admin.` before any field is read. The emitted `scope` is always `{ "zone": "all", "batch": "all", "zoneLocked": false, "batchLocked": false }` because payment items are Global. Validation follows D15: `itemId` + read-only existence (stage 30) → `category` (40) → `amount` (50, integer ≥ 1) → `name` (60, trimmed 1–150) → `description` (60, ≤ 255, blank → `null`). `assertPaymentItemExists()` gives the `400` `itemId` answer before the transaction; `lockPaymentItem()` re-reads the row `FOR UPDATE` inside `beginMutation()`, and a row that disappeared between the two reads is answered as the same `400` after an explicit rollback.
+
+The statement writes only `name`, `description`, `category`, and `amount_idr` on `payment_items`. `user_payment_obligations.amount_idr` and every `payment_transactions` row are untouched (FR-06 / D11); category changes are allowed and both categories are kept in the audit snapshot. `preservedCount` is `SELECT COUNT(*) FROM user_payment_obligations WHERE payment_item_id = :item_id`; `updatedCount` is always `0`. One `update` / `payment_item` audit row is inserted with `reference_no = ITM-%04d`, `zone = NULL`, full §14.3 `beforeValues` / `afterValues`, and `note = null`; `auditId` is the audit `lastInsertId()`. Response message is `Item pembayaran berhasil diperbarui.`
+
+**`setPaymentItemActive($data)` (contract §8.4).** Same admin guard and Global scope. Validation follows D15: `itemId` + read-only existence (30) → `isActive` (40, strict JSON boolean) → optional `note` (60, ≤ 255). `lockPaymentItem()` runs inside `beginMutation()` before the stored state is compared.
+
+On a real change the statement writes only `payment_items.is_active` (`0` / `1`); nothing is deleted, no obligation is created or backfilled, and the item is read back for the payload. One audit row is written with `action_type = "deactivate"` or `"reactivate"`, `entity_type = "payment_item"`, `reference_no = ITM-%04d`, `zone = NULL`, full before/after snapshots (`isActive` differs), and the request `note`.
+
+Per D4, a request whose `isActive` already matches `is_active` writes no state change and no duplicate audit row: `findExistingAuditId()` returns the latest matching `deactivate` / `reactivate` row id. If the entity has no such row yet (legacy data), one seed audit row is written with identical before/after snapshots so `auditId` is never fabricated; a repeated no-op then reuses that id. Both paths return `200` with `capabilities`, `scope`, `item`, and `auditId`; the message is `Item pembayaran berhasil diaktifkan.` or `Item pembayaran berhasil dinonaktifkan.` following the requested state.
+
+### Contract checks
+
+| Rule | Expected | Actual |
+| ---- | -------- | ------ |
+| Leader calls `update_payment_item` / `set_payment_item_active` | `401` `Aksi ini hanya dapat diakses oleh admin.` | both matched, no `data` / `errors` |
+| `scope` on both actions | `all` / `all`, both locks `false` | matched; body `zone`/`batch` never echoed |
+| `update` writes only `payment_items` | obligations and transactions frozen | both checksums identical before/after the update |
+| `obligationImpact` | `{ updatedCount: 0, preservedCount }` | `{ "updatedCount": 0, "preservedCount": 2 }` for an item with two obligations |
+| Category change | allowed, before/after kept | `pilgrim_payment` → `holy_land_payment` in one `update` audit row |
+| Blank description | `null` | stored `NULL`, response `"description": null` |
+| Update audit row | `update` / `payment_item` / `ITM-0004` / `zone NULL` | `{"name":"Syal SIMAK","description":"Syal seragam jamaah SIMAK.","category":"pilgrim_payment","amount":150000,"isActive":true}` → `{"name":"Syal SIMAK Updated","description":null,"category":"holy_land_payment","amount":175000,"isActive":true}` |
+| Deactivate | `is_active = 0`, `deactivate` audit | item 9 `true` → `false`, audit 2, `note` stored |
+| Reactivate | `is_active = 1`, `reactivate` audit | item 9 `false` → `true`, audit 3, `note NULL` |
+| D4 no-op with prior audit | `200`, same `auditId`, no new row | repeat deactivate / reactivate both returned audit `2` / `3`, audit count unchanged |
+| D4 no-op on legacy data | one seed row, then reused | item 7 (already inactive, no audit) → seed audit `4`; repeat returned `4`, no second row |
+| Deactivation deletes nothing | obligations, transactions, audit rows intact | 3 obligations, 1 transaction, 4 audits after every call |
+| Reactivation backfills nothing | no new obligations | item 9 stayed at 0 obligations |
+| `400` copy | exact §13, one key | `itemId harus bilangan bulat positif.`, `Item pembayaran tidak ditemukan.`, `category harus salah satu dari all, pilgrim_payment, holy_land_payment.`, `amount harus bilangan bulat positif.`, `Nama item pembayaran wajib diisi.`, `description maksimal 255 karakter.`, `isActive harus berupa boolean.`, `note maksimal 255 karakter.` |
+| D15 precedence | target → enum → amount → text | `itemId` beat `category`/`name`; `category` beat blank `name`; `amount` beat `name`; `note` length answered alone |
+| Atomicity | failed audit insert rolls the item update back | forced `SIGNAL` on `finance_audit_logs` → `500`, item stayed `175000`/`holy_land_payment`, audit count stayed 4 |
+
+### Verification
+
+**Toolchain**
+
+| Check | Expected | Actual |
+| ----- | -------- | ------ |
+| `php -l controllers/AdminLeaderFinanceController.php` | no syntax errors | `No syntax errors detected` |
+
+**Isolated CLI probe (`simak_probe_p33`, full run)**
+
+| Check | Expected | Actual |
+| ----- | -------- | ------ |
+| Fixture | 1 admin, 1 leader zone `F`, 2 jamaah, 3 items (active / inactive / active-without-history), 3 obligations, 1 verified transaction | seeded exactly; 12 tables imported from `database/schema.sql` |
+| Update cases | success, leader `401`, bad/unknown `itemId`, enum/amount/text failures, forced audit rollback | all matched the table above, 0 PHP warnings |
+| Set-active cases | deactivate, repeat no-op, reactivate, repeat no-op, legacy seed no-op, invalid `isActive`, over-long `note`, missing `itemId`, leader `401` | all matched |
+| Scratch isolation | throwaway database only | `simak_probe_p33` created and dropped; `SHOW DATABASES LIKE 'simak%'` → only `simak_db` |
+
+**Isolation**
+
+| Check | Expected | Actual |
+| ---- | -------- | ------ |
+| 11 protected table checksums | identical to the 0.1 baseline | identical: `app_settings` `2010996451`, `attendances` `402448775`, `events` `1814920635`, `keberangkatan` `2731923509`, `landing_sections` `3603662873`, `users` `4201796024`, `payment_items` `2942867016`, `user_payment_obligations` `3542475513`, `payment_transactions` `140080092`, `exchange_rates` `4050221879`, `organization_transactions` `1101286274` |
+| `finance_audit_logs` in `simak_db` | 0 rows | 0 rows |
+| `git status --short` | controller + docs only | `M controllers/AdminLeaderFinanceController.php` before the docs edit; `git diff --numstat` → `273 1` |
+| Protected files | no diff | no diff on `api/*.php`, `controllers/ExchangeRateService.php`, `controllers/JamaahFinanceController.php`, `database/schema.sql`, `database/migrations.sql` |
+| SQL hygiene | prepared statements, no DDL, no interpolation | named parameters only; no `CREATE`/`ALTER`/`DROP`/`TRUNCATE` in the new code |
+| Temporary probe | outside the repo, then deleted | `%TEMP%/p33_run.php` and `%TEMP%/p33_seed.sql` deleted |
+
+### State after this batch
+
+- `controllers/AdminLeaderFinanceController.php` is `+273 / -1`; `updatePaymentItem()` and `setPaymentItemActive()` exist and are proven, and no Phase 1 or Phase 2 helper changed.
+- Neither action is mounted in `api/admin.php` yet, so both still fall through to the legacy `404` over HTTP until Phase 8.
+- `simak_db` is unchanged: all 11 protected checksums identical to 0.1 and `finance_audit_logs` empty.
+- The contract has no catalogue entry for the success message of `set_payment_item_active`; the two messages above are the only new Indonesian copy in this batch.
+
+### Open items
+
+1. Phase 3.5 — admin/leader CLI matrix for 3.1–3.4 plus the `summary` / `assignment` / `obligationImpact` reconciliation.
+2. Phase 4 — `get_holy_land_payment_report` aggregates, transaction / obligation blocks, and the no-double-count proof.
+3. Phase 8 remains the first entrypoint change and stays additions-only.

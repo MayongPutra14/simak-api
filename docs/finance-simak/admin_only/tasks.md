@@ -381,6 +381,8 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 ## Phase 3 — Admin-only payment item endpoints
 
 > Batch note (2026-12-12): 3.1 and 3.2 completed. `getPaymentItems()` returns the contract §8.1 payload with a literal `%`/`_`/`\` search, an unfiltered summary, and `is_active DESC, created_at DESC, id DESC` ordering; `createPaymentItem()` inserts the item, bulk-assigns every `users.role = 'user'` obligation, and writes the `ITM-%04d` create audit row in one transaction. Evidence in `implementation-log.md`.
+>
+> Batch note (2026-12-12): 3.3 and 3.4 completed. `updatePaymentItem()` rewrites only `payment_items` and returns `obligationImpact { updatedCount: 0, preservedCount }` with one `update` / `payment_item` audit row; `setPaymentItemActive()` flips only `is_active`, returns a real `auditId` on the D4 no-op path (seeding one row only when the entity has no prior `deactivate` / `reactivate` audit), and writes one `deactivate` / `reactivate` row otherwise. Evidence in `implementation-log.md`.
 
 ### 3.1 `get_payment_items`
 - [x] Implement `getPaymentItems($data)` with `search`, `category`, `status`, `page`, `perPage` (defaults `""`/`all`/`all`/`1`/`8`).
@@ -397,15 +399,15 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 - **Output:** contract §8.2 payload verified against the obligation count delta.
 
 ### 3.3 `update_payment_item`
-- [ ] Implement the item-only update with a full before/after snapshot; `actionType = "update"`.
-- [ ] Return `obligationImpact { updatedCount: 0, preservedCount }` computed from existing obligations (D11); prove no `user_payment_obligations` or `payment_transactions` row changed.
-- [ ] Allow category changes and record the before/after category in the audit row.
+- [x] Implement the item-only update with a full before/after snapshot; `actionType = "update"`.
+- [x] Return `obligationImpact { updatedCount: 0, preservedCount }` computed from existing obligations (D11); prove no `user_payment_obligations` or `payment_transactions` row changed.
+- [x] Allow category changes and record the before/after category in the audit row.
 - **Output:** contract §8.3 payload plus checksum evidence that obligation snapshots stayed frozen.
 
 ### 3.4 `set_payment_item_active`
-- [ ] Implement deactivate/reactivate with `actionType = "deactivate"` or `"reactivate"` and an optional `note`.
-- [ ] Make the action idempotent per D4: same state → `200`, no duplicate audit row, existing audit id returned.
-- [ ] Prove deactivation deletes no obligation, transaction, or audit row, and reactivation backfills nothing.
+- [x] Implement deactivate/reactivate with `actionType = "deactivate"` or `"reactivate"` and an optional `note`.
+- [x] Make the action idempotent per D4: same state → `200`, no duplicate audit row, existing audit id returned.
+- [x] Prove deactivation deletes no obligation, transaction, or audit row, and reactivation backfills nothing.
 - **Output:** contract §8.4 payload; zero row deletions in the three related tables.
 
 ### 3.5 Admin-only guard and CLI verification for 3.1–3.4

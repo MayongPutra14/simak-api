@@ -980,7 +980,7 @@ class AdminLeaderFinanceController
   }
 
   // =========================================================================
-  // PAYMENT ITEM ACTIONS (tasks.md §3.1, §3.2, contract §8.1, §8.2)
+  // PAYMENT ITEM ACTIONS (tasks.md §3.1–§3.4, contract §8.1–§8.4)
   // =========================================================================
 
   /**
@@ -1166,6 +1166,278 @@ class AdminLeaderFinanceController
     } catch (Throwable $e) {
       $this->rollbackMutation();
       $this->respondServerError('Failed to create the payment item', $e);
+    }
+  }
+
+  /**
+   * Update one payment item definition (contract §8.3).
+   *
+   * Only `payment_items` is written: the amount captured in
+   * `user_payment_obligations.amount_idr` and every `payment_transactions` row
+   * stay frozen (FR-06, decision D11). Category changes are allowed because the
+   * Holy Land report reads the item's current category, and the audit row keeps
+   * both the before and after category. `obligationImpact.updatedCount` is
+   * always `0`; `preservedCount` is the number of existing obligations for the
+   * item. The update and its single `update` audit row share one transaction.
+   */
+  public function updatePaymentItem($data)
+  {
+    // 0. a missing body must behave like an empty one, never a type error
+    $data = is_array($data) ? $data : [];
+
+    // 1. resolve the caller, then reject a leader before any payload field is read
+    $errors = [];
+    $context = $this->getFinanceContext([], $errors);
+    $this->requireAdminAction($context);
+
+    // 2. payment items are Global: the response scope never follows the body
+    $scope = [
+      'zone' => self::FILTER_ALL,
+      'batch' => self::FILTER_ALL,
+      'zoneLocked' => false,
+      'batchLocked' => false,
+    ];
+
+    // 3. validate in D15 order: target id + existence, enum, amount, then text
+    $itemId = $this->validateItemId($data, $errors);
+    $this->assertPaymentItemExists($itemId, $errors);
+    $category = $this->validateItemCategory($data, $errors);
+    $amount = $this->assertIdrAmount($data, 'amount', true, $errors);
+    $name = $this->validateItemName($data, $errors);
+    $description = $this->validateItemDescription($data, $errors);
+    $this->assertValidInput($errors);
+
+    try {
+      // 4. one transaction owns the item update and its audit row
+      $this->beginMutation();
+
+      // 5. lock the item before reading its before snapshot
+      $lockedItem = $this->lockPaymentItem($itemId);
+
+      if ($lockedItem === null) {
+        // the row disappeared between the existence check and the lock
+        $this->rollbackMutation();
+        $this->collectError($errors, 'itemId', self::MSG_ITEM_NOT_FOUND, self::VALIDATION_STAGE_TARGET);
+        $this->assertValidInput($errors);
+      }
+
+      $before = $this->buildPaymentItemSnapshot($lockedItem);
+
+      // 6. rewrite the definition only; obligations and transactions stay frozen
+      $update = $this->conn->prepare(
+        'UPDATE payment_items
+          SET name = :name,
+            description = :description,
+            category = :category,
+            amount_idr = :amount_idr
+          WHERE id = :item_id'
+      );
+      $update->bindValue(':name', $name, PDO::PARAM_STR);
+      $update->bindValue(':description', $description, $description === null ? PDO::PARAM_NULL : PDO::PARAM_STR);
+      $update->bindValue(':category', $category, PDO::PARAM_STR);
+      $update->bindValue(':amount_idr', (int) $amount, PDO::PARAM_INT);
+      $update->bindValue(':item_id', (int) $itemId, PDO::PARAM_INT);
+      $update->execute();
+
+      // 7. count the obligations whose amount snapshot is preserved (D11)
+      $obligationRow = $this->fetchOneRow(
+        'SELECT COUNT(*) AS preserved_count
+          FROM user_payment_obligations
+          WHERE payment_item_id = :item_id',
+        ['item_id' => (int) $itemId]
+      );
+      $preservedCount = (int) ($obligationRow['preserved_count'] ?? 0);
+
+      // 8. read the stored row back so the payload and the audit snapshot agree
+      $itemRow = $this->fetchOneRow(
+        'SELECT id, name, description, category, amount_idr, is_active, created_at, updated_at
+          FROM payment_items
+          WHERE id = :item_id
+          LIMIT 1',
+        ['item_id' => (int) $itemId]
+      );
+
+      if ($itemRow === null) {
+        throw new RuntimeException('updatePaymentItem(): updated item could not be read back');
+      }
+
+      // 9. one update audit row: Global zone, ITM reference, full snapshots
+      $auditId = $this->insertFinanceAuditLog(
+        $context,
+        self::AUDIT_ACTION_UPDATE,
+        self::AUDIT_ENTITY_PAYMENT_ITEM,
+        (int) $itemId,
+        $this->resolveAuditReferenceNo(self::AUDIT_ENTITY_PAYMENT_ITEM, $itemRow),
+        null,
+        $before,
+        $this->buildPaymentItemSnapshot($itemRow),
+        null
+      );
+
+      // 10. the definition only exists once the audit row commits too
+      $this->commitMutation();
+
+      $this->respond(200, 'success', 'Item pembayaran berhasil diperbarui.', [
+        'capabilities' => $context['capabilities'],
+        'scope' => $scope,
+        'item' => $this->normalizePaymentItemRow($itemRow),
+        'obligationImpact' => [
+          'updatedCount' => 0,
+          'preservedCount' => $preservedCount,
+        ],
+        'auditId' => $auditId,
+      ]);
+    } catch (Throwable $e) {
+      $this->rollbackMutation();
+      $this->respondServerError('Failed to update the payment item', $e);
+    }
+  }
+
+  /**
+   * Deactivate or reactivate one payment item (contract §8.4).
+   *
+   * Only `payment_items.is_active` changes. Obligations, transactions, and audit
+   * rows are never deleted, and reactivation never backfills obligations for
+   * Jamaah who joined while the item was inactive (FR-08 / BR-09). A request
+   * that already matches the stored state is idempotent per decision D4: no new
+   * audit row is written and the latest existing id is returned, or one seed
+   * row is written on legacy data so `auditId` is never fabricated.
+   */
+  public function setPaymentItemActive($data)
+  {
+    // 0. a missing body must behave like an empty one, never a type error
+    $data = is_array($data) ? $data : [];
+
+    // 1. resolve the caller, then reject a leader before any payload field is read
+    $errors = [];
+    $context = $this->getFinanceContext([], $errors);
+    $this->requireAdminAction($context);
+
+    // 2. payment items are Global: the response scope never follows the body
+    $scope = [
+      'zone' => self::FILTER_ALL,
+      'batch' => self::FILTER_ALL,
+      'zoneLocked' => false,
+      'batchLocked' => false,
+    ];
+
+    // 3. validate in D15 order: target id + existence, enum, then optional text
+    $itemId = $this->validateItemId($data, $errors);
+    $this->assertPaymentItemExists($itemId, $errors);
+    $isActive = $this->validateIsActive($data, $errors);
+    $note = $this->validateNote($data, false, $errors);
+    $this->assertValidInput($errors);
+
+    try {
+      // 4. one transaction owns the state change and its audit row
+      $this->beginMutation();
+
+      // 5. lock the item before comparing the requested and stored state
+      $lockedItem = $this->lockPaymentItem($itemId);
+
+      if ($lockedItem === null) {
+        // the row disappeared between the existence check and the lock
+        $this->rollbackMutation();
+        $this->collectError($errors, 'itemId', self::MSG_ITEM_NOT_FOUND, self::VALIDATION_STAGE_TARGET);
+        $this->assertValidInput($errors);
+      }
+
+      $before = $this->buildPaymentItemSnapshot($lockedItem);
+      $targetActive = $isActive === true;
+      $currentlyActive = (int) ($lockedItem['is_active'] ?? 0) === 1;
+      $actionType = $targetActive ? self::AUDIT_ACTION_REACTIVATE : self::AUDIT_ACTION_DEACTIVATE;
+
+      // 6. D4 idempotency: the requested state already holds, so write nothing
+      if ($targetActive === $currentlyActive) {
+        $auditId = $this->findExistingAuditId(
+          self::AUDIT_ENTITY_PAYMENT_ITEM,
+          (int) $itemId,
+          $actionType
+        );
+
+        // 6a. a first-ever no-op on legacy data seeds one audit row (D4)
+        if ($auditId === null) {
+          $auditId = $this->insertFinanceAuditLog(
+            $context,
+            $actionType,
+            self::AUDIT_ENTITY_PAYMENT_ITEM,
+            (int) $itemId,
+            $this->resolveAuditReferenceNo(self::AUDIT_ENTITY_PAYMENT_ITEM, $lockedItem),
+            null,
+            $before,
+            $before,
+            $note
+          );
+        }
+
+        $this->commitMutation();
+
+        $this->respond(
+          200,
+          'success',
+          $targetActive ? 'Item pembayaran berhasil diaktifkan.' : 'Item pembayaran berhasil dinonaktifkan.',
+          [
+            'capabilities' => $context['capabilities'],
+            'scope' => $scope,
+            'item' => $this->normalizePaymentItemRow($lockedItem),
+            'auditId' => $auditId,
+          ]
+        );
+      }
+
+      // 7. flip only the active flag; nothing is deleted and nothing backfilled
+      $update = $this->conn->prepare(
+        'UPDATE payment_items
+          SET is_active = :is_active
+          WHERE id = :item_id'
+      );
+      $update->bindValue(':is_active', $targetActive ? 1 : 0, PDO::PARAM_INT);
+      $update->bindValue(':item_id', (int) $itemId, PDO::PARAM_INT);
+      $update->execute();
+
+      // 8. read the stored row back so the payload and the audit snapshot agree
+      $itemRow = $this->fetchOneRow(
+        'SELECT id, name, description, category, amount_idr, is_active, created_at, updated_at
+          FROM payment_items
+          WHERE id = :item_id
+          LIMIT 1',
+        ['item_id' => (int) $itemId]
+      );
+
+      if ($itemRow === null) {
+        throw new RuntimeException('setPaymentItemActive(): updated item could not be read back');
+      }
+
+      // 9. one deactivate/reactivate audit row: Global zone, ITM reference
+      $auditId = $this->insertFinanceAuditLog(
+        $context,
+        $actionType,
+        self::AUDIT_ENTITY_PAYMENT_ITEM,
+        (int) $itemId,
+        $this->resolveAuditReferenceNo(self::AUDIT_ENTITY_PAYMENT_ITEM, $itemRow),
+        null,
+        $before,
+        $this->buildPaymentItemSnapshot($itemRow),
+        $note
+      );
+
+      // 10. the state only exists once the audit row commits too
+      $this->commitMutation();
+
+      $this->respond(
+        200,
+        'success',
+        $targetActive ? 'Item pembayaran berhasil diaktifkan.' : 'Item pembayaran berhasil dinonaktifkan.',
+        [
+          'capabilities' => $context['capabilities'],
+          'scope' => $scope,
+          'item' => $this->normalizePaymentItemRow($itemRow),
+          'auditId' => $auditId,
+        ]
+      );
+    } catch (Throwable $e) {
+      $this->rollbackMutation();
+      $this->respondServerError('Failed to change the payment item state', $e);
     }
   }
 
