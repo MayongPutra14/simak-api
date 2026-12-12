@@ -450,6 +450,8 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 ## Phase 5 — Shared pilgrim payment and obligation mutations
 
 > Batch note (2026-12-12): 5.1 completed. `recordJamaahPayment()` serves the IDR path for both roles: `getFinanceContext()` resolves the session, `lockObligation()` runs before the balance math, a cross-zone leader is stopped by `requireLeaderZoneMatch()` with `401` `Anda tidak memiliki akses ke data di luar zona Anda.`, and `payment_transactions` receives a `pending` IDR row with all four FX columns `NULL` and a `TRX-YYYYMMDD-NNNN` reference. The overpayment check answers `400` `Nominal pembayaran melebihi sisa kewajiban.` after an explicit rollback, and one `create` / `jamaah_payment` audit row (jamaah zone, `before_values = NULL`, §14.3 snapshot with `status: "pending"`) commits with the row. The returned `obligation.paidAmount` still counts `verified` rows only. SAR fails closed until 5.2 (500, zero writes); `amount` supplied for SAR is still rejected with `amount harus dikosongkan untuk pembayaran SAR.` 106 CLI assertions passed against a throwaway `simak_probe_p51`; all 11 protected checksums match the 0.1 baseline. Evidence in `implementation-log.md`.
+>
+> Batch note (2026-12-12): 5.2 completed. The SAR branch now validates `originalAmount` (> 0, max 2 decimals) after the SAR `amount`-omitted check, resolves the verified `SAR`→`IDR` snapshot through the read-only `ExchangeRateService` before any write (D6), and answers `400` `errors.exchangeRate` with zero writes/audit rows when it is `null` (D7). Inside the locked transaction the credit is `(int) round(originalAmount * rate)`, a converted overpayment answers `400` `errors.amount`, and the row stores `currency = 'IDR'` with the frozen `original_currency` / `original_amount` / `exchange_rate` / `exchange_rate_date`. 146 CLI assertions passed against a throwaway `simak_probe_p52`, including FX invariance after a newer `exchange_rates` row and the D15 rate-before-text order; all 11 protected checksums match the 0.1 baseline. Evidence in `implementation-log.md`.
 
 ### 5.1 `record_jamaah_payment` — IDR path
 - [x] Validate `obligationId`, `currency`, `amount`, `paidAt`, `method`, `notes`, `note`; lock the obligation (2.4) before computing remaining balance.
@@ -459,10 +461,10 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 - **Output:** contract §10.1 IDR path, with `obligation.paidAmount` still excluding the new pending row.
 
 ### 5.2 `record_jamaah_payment` — SAR / FX path
-- [ ] Resolve the snapshot through `ExchangeRateService` (D6); on `null` answer `400` `errors.exchangeRate` before any write.
-- [ ] Compute `amount` as `(int) round(originalAmount * rate)`; persist `original_currency`, `original_amount`, `exchange_rate`, `exchange_rate_date`, and `amount_idr` on the transaction.
-- [ ] Reject a SAR payment that exceeds `remainingAmount` after conversion; never fetch a rate during a read.
-- [ ] Prove the frozen fields never change when `exchange_rates` later receives a new row.
+- [x] Resolve the snapshot through `ExchangeRateService` (D6); on `null` answer `400` `errors.exchangeRate` before any write.
+- [x] Compute `amount` as `(int) round(originalAmount * rate)`; persist `original_currency`, `original_amount`, `exchange_rate`, `exchange_rate_date`, and `amount_idr` on the transaction.
+- [x] Reject a SAR payment that exceeds `remainingAmount` after conversion; never fetch a rate during a read.
+- [x] Prove the frozen fields never change when `exchange_rates` later receives a new row.
 - **Output:** contract §10.1 SAR path with a frozen FX snapshot and a proven fail-closed path.
 
 ### 5.3 `update_jamaah_payment`

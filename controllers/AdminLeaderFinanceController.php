@@ -94,11 +94,13 @@
  * obligation status breakdown, then a filtered transaction page and a filtered
  * obligation page with independent pagination.
  *
- * Phase 5.1 (tasks.md §5.1, contract §10.1): `recordJamaahPayment()` — the IDR
- * path of the shared pilgrim payment mutation. The owning obligation is locked
- * before the remaining-balance check, the new row is stored as `pending` with no
- * FX snapshot, and exactly one `create` audit row commits with it. The SAR/FX
- * path stays in sub-phase 5.2.
+ * Phase 5.1 / 5.2 (tasks.md §5.1, §5.2, contract §10.1):
+ * `recordJamaahPayment()` — the shared pilgrim payment mutation. The owning
+ * obligation is locked before the remaining-balance check, the new row is
+ * stored as `pending`, and exactly one `create` audit row commits with it. An
+ * IDR credit stores no FX snapshot; a SAR credit freezes the verified
+ * `SAR`→`IDR` snapshot on the transaction and fails closed to
+ * `errors.exchangeRate` when no rate exists.
  *
  * Reference: docs/finance-simak/admin-leader/api-contract.md §2–§8
  *            docs/finance-simak/admin_only/api-contract.md §3, §5, §10, §13, §14.3
@@ -7406,11 +7408,11 @@ class AdminLeaderFinanceController
   }
 
   // =========================================================================
-  // MUTATION: PILGRIM PAYMENT (tasks.md §5.1, contract §10.1)
+  // MUTATION: PILGRIM PAYMENT (tasks.md §5.1, §5.2, contract §10.1)
   // =========================================================================
 
   /**
-   * Record one IDR pilgrim payment (contract §10.1, FR-10–FR-15, FR-19).
+   * Record one pilgrim payment in IDR or SAR (contract §10.1, FR-10–FR-15, FR-19).
    *
    * Both roles own this action, so the caller is resolved through
    * `getFinanceContext()` and a leader stays inside the session zone: the
@@ -7419,10 +7421,15 @@ class AdminLeaderFinanceController
    * counting `verified` rows only and the returned obligation may still show
    * the pre-payment amounts (the example in §10.1 does exactly that).
    *
-   * Field order follows D15: target id + existence → currency → amount → text
-   * → date. The remaining-balance guard needs the locked obligation, so the
-   * overpayment `400` is answered after `lockObligation()` and an explicit
-   * rollback — nothing is written when it fires.
+   * Field order follows D15: target id + existence → currency → amount →
+   * rate → text → date. The IDR credit comes from `amount`; a SAR credit comes
+   * from `originalAmount`, is converted with the verified snapshot (D6), and
+   * freezes `original_currency`, `original_amount`, `exchange_rate`, and
+   * `exchange_rate_date` on the transaction. A missing snapshot answers `400`
+   * `errors.exchangeRate` before any write (D7). The remaining-balance guard
+   * needs the locked obligation, so the converted overpayment `400` is answered
+   * after `lockObligation()` and an explicit rollback — nothing is written when
+   * it fires.
    */
   public function recordJamaahPayment($data)
   {
@@ -7434,17 +7441,27 @@ class AdminLeaderFinanceController
     $context = $this->getFinanceContext([], $errors);
     $scope = $context['scope'];
 
-    // 2. validate the target first, then the enums, amount, text, and date
+    // 2. validate the target first, then the enums, amount, rate, text, and date
     $obligationId = $this->validateObligationId($data, $errors);
     $this->assertObligationExists($obligationId, $errors);
     $currency = $this->validatePaymentCurrency($data, $errors);
     $amount = null;
+    $originalAmount = null;
+    $sarSnapshot = null;
 
     if ($currency === self::CURRENCY_SAR) {
       // 2a. the IDR credit must be omitted on a SAR payment (contract §10.1)
       $this->assertAmountOmitted($data, 'amount', $errors);
+
+      // 2b. the original SAR amount must be positive with at most two decimals
+      $originalAmount = $this->assertSarAmount($data, 'originalAmount', true, $errors);
     } else {
       $amount = $this->assertIdrAmount($data, 'amount', true, $errors);
+    }
+
+    // 2c. resolve the verified snapshot before any write; a null one fails closed (D7)
+    if ($currency === self::CURRENCY_SAR && $errors === []) {
+      $sarSnapshot = $this->requireSarRate($errors);
     }
 
     $method = $this->validateMethod($data, $errors);
@@ -7453,17 +7470,11 @@ class AdminLeaderFinanceController
     $paidAt = $this->validatePaidAt($data, $errors, true);
     $this->assertValidInput($errors);
 
-    // 3. sub-phase 5.1 ships the IDR path only; a SAR credit fails closed
-    if ($currency !== self::CURRENCY_IDR) {
-      error_log('recordJamaahPayment(): the SAR path is not implemented yet (sub-phase 5.2).');
-      $this->respond(500, 'error', self::MSG_SERVER_ERROR);
-    }
-
     try {
-      // 4. one transaction owns the payment and its single audit row
+      // 3. one transaction owns the payment and its single audit row
       $this->beginMutation();
 
-      // 5. lock the owning obligation before any balance calculation
+      // 4. lock the owning obligation before any balance calculation
       $lockedObligation = $this->lockObligation($obligationId);
 
       if ($lockedObligation === null) {
@@ -7473,14 +7484,14 @@ class AdminLeaderFinanceController
         $this->assertValidInput($errors);
       }
 
-      // 6. read the obligation context from the locked row
+      // 5. read the obligation context from the locked row
       $obligation = $this->fetchObligationContext($obligationId);
 
       if ($obligation === null) {
         throw new RuntimeException('recordJamaahPayment(): locked obligation could not be read back');
       }
 
-      // 7. a leader may only pay for a jamaah inside the session zone
+      // 6. a leader may only pay for a jamaah inside the session zone
       if (
         ($scope['zoneLocked'] ?? false) === true
         && $this->trimOrNull($obligation['jamaahZone']) !== $this->trimOrNull($scope['zone'] ?? null)
@@ -7490,6 +7501,11 @@ class AdminLeaderFinanceController
         $this->requireLeaderZoneMatch($scope, $obligation['jamaahZone']);
       }
 
+      // 7. convert a SAR credit with the frozen snapshot (contract §10.1)
+      if ($currency === self::CURRENCY_SAR) {
+        $amount = $this->computeIdrFromSar($originalAmount, $sarSnapshot['rate']);
+      }
+
       // 8. the locked remaining balance is the overpayment ceiling (§10.1)
       if ($amount > $obligation['remainingAmount']) {
         $this->rollbackMutation();
@@ -7497,14 +7513,17 @@ class AdminLeaderFinanceController
         $this->assertValidInput($errors);
       }
 
-      // 9. insert the pending IDR credit with a server-generated TRX reference
+      // 9. insert the pending credit with the frozen FX snapshot and a TRX reference
+      $originalCurrency = $currency === self::CURRENCY_SAR ? self::CURRENCY_SAR : null;
+      $exchangeRate = $originalCurrency === null ? null : $sarSnapshot['rate'];
+      $exchangeRateDate = $originalCurrency === null ? null : $sarSnapshot['rateDate'];
       $transactionId = 0;
 
       $referenceNo = $this->withReferenceRetry(
         self::REFERENCE_TABLE_JAMAAH,
         self::REFERENCE_PREFIX_JAMAAH,
         $paidAt,
-        function ($referenceNo) use ($obligationId, $obligation, $amount, $method, $paidAt, $notes, $context, &$transactionId) {
+        function ($referenceNo) use ($obligationId, $obligation, $amount, $originalCurrency, $originalAmount, $exchangeRate, $exchangeRateDate, $method, $paidAt, $notes, $context, &$transactionId) {
           $insert = $this->conn->prepare(
             'INSERT INTO payment_transactions
               (obligation_id, user_id, reference_no, amount_idr, currency,
@@ -7512,7 +7531,8 @@ class AdminLeaderFinanceController
                 method, paid_at, status, notes, recorded_by)
             VALUES
               (:obligation_id, :user_id, :reference_no, :amount_idr, :currency,
-                NULL, NULL, NULL, NULL, :method, :paid_at, :status, :notes, :recorded_by)'
+                :original_currency, :original_amount, :exchange_rate, :exchange_rate_date,
+                :method, :paid_at, :status, :notes, :recorded_by)'
           );
 
           $insert->bindValue(':obligation_id', (int) $obligationId, PDO::PARAM_INT);
@@ -7520,6 +7540,10 @@ class AdminLeaderFinanceController
           $insert->bindValue(':reference_no', $referenceNo, PDO::PARAM_STR);
           $insert->bindValue(':amount_idr', (int) $amount, PDO::PARAM_INT);
           $insert->bindValue(':currency', self::CURRENCY_IDR, PDO::PARAM_STR);
+          $insert->bindValue(':original_currency', $originalCurrency, $originalCurrency === null ? PDO::PARAM_NULL : PDO::PARAM_STR);
+          $insert->bindValue(':original_amount', $originalAmount, $originalAmount === null ? PDO::PARAM_NULL : PDO::PARAM_STR);
+          $insert->bindValue(':exchange_rate', $exchangeRate, $exchangeRate === null ? PDO::PARAM_NULL : PDO::PARAM_STR);
+          $insert->bindValue(':exchange_rate_date', $exchangeRateDate, $exchangeRateDate === null ? PDO::PARAM_NULL : PDO::PARAM_STR);
           $insert->bindValue(':method', $method, $method === null ? PDO::PARAM_NULL : PDO::PARAM_STR);
           $insert->bindValue(':paid_at', $paidAt, PDO::PARAM_STR);
           $insert->bindValue(':status', self::PAYMENT_STATUS_PENDING, PDO::PARAM_STR);

@@ -2,7 +2,7 @@
 
 **Purpose:** chronological, technical record of the PHP backend work for the fourteen Phase 2 finance actions: five admin-only actions, eight role-scoped mutations shared with Leader, and one shared audit-log read. This file is the raw material for the Frontend API reference, so every entry must keep exact action names, request fields, defaults, response keys, ordering rules, Indonesian error copy, audit snapshot keys, and verification evidence.
 
-**Status:** Phase 2.1–2.6 complete (2026-12-11); Phase 3 complete (2026-12-12); Phase 4 complete (2026-12-12). `finance_audit_logs` exists locally (0 rows in `simak_db`), the full Phase 2 `capabilities` block ships on every `200`, `requireAdminAction()` answers the contract `401`, the shared mutation transaction skeleton is in place, the audit authority (snapshots, canonical resolvers, atomic writer, D4 lookup) and the four row locks are proven, and the FX gateway, amount helpers, `TRX-`/`ORG-` reference generators, and the full §0.C validator set with D15 precedence are in. `getPaymentItems()`, `createPaymentItem()`, `updatePaymentItem()`, and `setPaymentItemActive()` serve the design 01 list, create, edit, and deactivate/reactivate flows, and Phase 3.5 proved the admin-only guard, the exact payloads, and the `summary` / `assignment` / `obligationImpact` / audit reconciliation against raw SQL. `getHolyLandPaymentReport()` now serves the design 02 unfiltered cards and status breakdown plus the filtered transaction and obligation tables with independent pagination, and Phase 4.3 proved zero row multiplication and full numeric reconciliation. No protected table, entrypoint, or frozen controller changed. Phase 5 is next.
+**Status:** Phase 2.1–2.6 complete (2026-12-11); Phase 3 complete (2026-12-12); Phase 4 complete (2026-12-12); Phase 5.1–5.2 complete (2026-12-12). `finance_audit_logs` exists locally (0 rows in `simak_db`), the full Phase 2 `capabilities` block ships on every `200`, `requireAdminAction()` answers the contract `401`, the shared mutation transaction skeleton is in place, the audit authority (snapshots, canonical resolvers, atomic writer, D4 lookup) and the four row locks are proven, and the FX gateway, amount helpers, `TRX-`/`ORG-` reference generators, and the full §0.C validator set with D15 precedence are in. `getPaymentItems()`, `createPaymentItem()`, `updatePaymentItem()`, and `setPaymentItemActive()` serve the design 01 list, create, edit, and deactivate/reactivate flows, and Phase 3.5 proved the admin-only guard, the exact payloads, and the `summary` / `assignment` / `obligationImpact` / audit reconciliation against raw SQL. `getHolyLandPaymentReport()` now serves the design 02 unfiltered cards and status breakdown plus the filtered transaction and obligation tables with independent pagination, and Phase 4.3 proved zero row multiplication and full numeric reconciliation. `recordJamaahPayment()` serves both the IDR and SAR paths with the frozen FX snapshot and the fail-closed `errors.exchangeRate` guard. No protected table, entrypoint, or frozen controller changed. Phase 5.3 is next.
 
 **Contract:** `docs/finance-simak/admin_only/api-contract.md` (§1–§16)
 **Task plan:** `docs/finance-simak/admin_only/tasks.md` (Phases 0–10)
@@ -60,7 +60,7 @@
 | 2 — Controller foundation and atomic audit helper | 2.1–2.6 | **Complete 2026-12-11.** 2.1–2.4 capabilities, admin guard, transaction skeleton, audit snapshots/writer, row locks and target resolvers. 2.5–2.6 FX gateway, amount helpers, `TRX-`/`ORG-` references, and the full §0.C validator set with D15 precedence |
 | 3 — Admin-only payment item endpoints | 3.1–3.5 | **Complete 2026-12-12.** 3.1 `getPaymentItems()`, 3.2 `createPaymentItem()`, 3.3 `updatePaymentItem()`, 3.4 `setPaymentItemActive()`, and the 3.5 admin/leader CLI matrix |
 | 4 — Admin-only Holy Land payment report | 4.1–4.3 | **Complete 2026-12-12.** 4.1 aggregates, 4.2 transaction/obligation blocks, and 4.3 no-double-count/reconciliation proof |
-| 5 — Shared pilgrim payment and obligation mutations | 5.1–5.5 | **In progress 2026-12-12.** 5.1 `recordJamaahPayment()` IDR path complete; 5.2–5.5 pending |
+| 5 — Shared pilgrim payment and obligation mutations | 5.1–5.5 | **In progress 2026-12-12.** 5.1 `recordJamaahPayment()` IDR path and 5.2 SAR/FX path complete; 5.3–5.5 pending |
 | 6 — Shared organization cash mutations | 6.1–6.3 | Not started |
 | 7 — Shared audit log read endpoint | 7.1–7.3 | Not started |
 | 8 — Entrypoint wiring | 8.1–8.3 | Not started |
@@ -1311,4 +1311,60 @@ The response carries `capabilities`, `scope`, `transaction` (§10.1 keys), `obli
 
 1. Phase 5.2 — the SAR/FX path: `requireSarRate()`, `computeIdrFromSar()`, the frozen FX columns, and the fail-closed `errors.exchangeRate` branch.
 2. Phase 5.3–5.5 — update/verify/reject and the obligation override.
+3. Phase 8 remains the first entrypoint change and stays additions-only.
+
+---
+
+## Phase 5.2 — `recordJamaahPayment()` SAR / FX path
+
+**Date:** 2026-12-12
+**Runtime:** PHP `8.2.12` (CLI), MariaDB `10.4.32-MariaDB`, throwaway `simak_probe_p52` built from `database/schema.sql`; `simak_db` read for `CHECKSUM TABLE` only.
+**Scope:** `controllers/AdminLeaderFinanceController.php` only. No schema change, no entrypoint change, no change to `controllers/ExchangeRateService.php` or any frozen controller.
+
+### Files touched
+
+| File | Change |
+| ---- | ------ |
+| `controllers/AdminLeaderFinanceController.php` | `+49 / -25`: SAR branch in `recordJamaahPayment()`, frozen FX columns on the insert, converted overpayment guard, docblock/banner refresh |
+| `docs/finance-simak/admin_only/tasks.md` | 5.2 checked off plus the Phase 5.2 batch note |
+| `docs/finance-simak/admin_only/implementation-log.md` | this entry and the progress board |
+
+### What changed
+
+**SAR validation (contract §10.1, D15).** For `currency: "SAR"`, `assertAmountOmitted()` still answers `400` `errors.amount` `amount harus dikosongkan untuk pembayaran SAR.`, then `assertSarAmount()` validates `originalAmount` as a JSON number `> 0` with at most two decimals and answers `400` `errors.originalAmount` `originalAmount harus berupa angka lebih dari 0.` Both are stage 50, so the SAR `amount` error wins when both are wrong. The snapshot is resolved with `requireSarRate()` at stage 55, after the amount fields and before text (60) and `paidAt` (70); the lookup is skipped only when an earlier stage already failed, so the first offending field always wins.
+
+**Fail-closed rate (D6/D7).** `requireSarRate()` calls the unmodified `ExchangeRateService::getSnapshot('SAR', 'IDR')`, accepts only its validated `rate` (max 4 decimals) + `rateDate` (`YYYY-MM-DD`), and treats a malformed snapshot as missing. A `null` result collects `errors.exchangeRate` `Kurs SAR–IDR tidak tersedia. Transaksi belum dapat dicatat.` and `assertValidInput()` answers `400` before `beginMutation()`, so no `payment_transactions` row, no `finance_audit_logs` row, and no fabricated `exchange_rates` row is written. No historical back-dating is done; the newest verified row is used regardless of `paidAt`.
+
+**Frozen credit (contract §10.1, §14.3).** Inside the transaction, after `lockObligation()` + `fetchObligationContext()`, the IDR credit is `computeIdrFromSar(originalAmount, rate)` = `(int) round(originalAmount * rate)`. A converted `amount > remainingAmount` answers `400` `errors.amount` `Nominal pembayaran melebihi sisa kewajiban.` after an explicit rollback. The insert always stores `currency = 'IDR'`, `status = 'pending'`, `amount_idr = amount`, and for SAR also `original_currency = 'SAR'`, `original_amount`, `exchange_rate`, `exchange_rate_date`; the IDR path keeps all four FX columns `NULL`. The transaction is read back and the §14.3 `create` / `jamaah_payment` snapshot (which already covers all FX keys) plus the jamaah zone commit with it. The response is unchanged in shape: `transaction` now carries the frozen FX values, `obligation` still counts `verified` rows only.
+
+### Verification
+
+| Check | Expected | Actual |
+| ----- | -------- | ------ |
+| `php -l controllers/AdminLeaderFinanceController.php` | no syntax error | `No syntax errors detected` |
+| CLI assertion matrix (`simak_probe_p52`) | success, frozen FX, fail-closed, overpayment, leader, IDR regression | `146 passed, 0 failed` |
+| SAR credit `869.12 × 4890` | `(int) round(...)` = `4249997` | payload, DB row, and audit snapshot all `4249997`; four FX fields `SAR` / `869.12` / `4890.0000` / `2026-12-10` |
+| Frozen invariance | earlier row ignores a newer rate | after inserting `5100.0000` / `2026-12-11`, row 1 still `4890.0000` / `2026-12-10` / `869.12` / `4249997`; the next credit froze `5100` / `2026-12-11` |
+| Missing snapshot | `400` `errors.exchangeRate`, zero writes | exact copy; `payment_transactions` and `finance_audit_logs` unchanged; `exchange_rates` stayed empty |
+| D15 rate order | rate beats a later text/date error | `SAR` + 61-char `method` with no snapshot → `errors.exchangeRate`, not `errors.method` |
+| Converted overpayment | `400` `errors.amount` | `300 SAR × 4890 = 1467000 > 1000000` → exact copy, zero rows |
+| SAR shape guards | `amount` supplied / bad `originalAmount` rejected | five cases answered the exact `amount` / `originalAmount` copy, zero rows |
+| Leader SAR | session zone wins, cross-zone `401` | zone `F` credit audited with actor `296`; zone `A` target → `401` `Anda tidak memiliki akses ke data di luar zona Anda.`, zero rows |
+| IDR regression | all four FX columns `NULL` | payload and DB row null; `TRX-` reference and `pending` status unchanged |
+| Writes and audits | 1:1 | 4 successful writes, 4 `create` / `jamaah_payment` audit rows (`before_values = NULL`, actor/zone/reference matched) |
+| Scratch isolation | throwaway database only | `simak_probe_p52` created/dropped; `SHOW DATABASES LIKE 'simak%'` → only `simak_db` |
+| Temporary probes | outside the repo, then deleted | `%TEMP%/opencode/p52/` (`p52_case.php`, `p52_run.php`, session dir) deleted |
+| 11 protected checksums in `simak_db` | identical to the 0.1 baseline | identical (all 11 match); `finance_audit_logs` still `0` rows |
+| Protected files | no diff | no diff on `api/*.php`, `controllers/ExchangeRateService.php`, `controllers/JamaahFinanceController.php`, `database/*.sql` |
+
+### State after this batch
+
+- 5.2 is complete; `recordJamaahPayment()` serves both currencies with a frozen FX snapshot and a proven fail-closed path.
+- The IDR path is behaviourally unchanged and still returns FX fields as `null`.
+- The action is not mounted in `api/admin.php` / `api/leader.php` yet, so over HTTP it still falls through to the legacy `404` until Phase 8.
+
+### Open items
+
+1. Phase 5.3 — `update_jamaah_payment`: rejected-row guard, frozen rate reuse, `IDR → SAR` / `SAR → IDR` transitions, and the `correct` audit row.
+2. Phase 5.4–5.5 — verify/reject and the obligation override.
 3. Phase 8 remains the first entrypoint change and stays additions-only.
