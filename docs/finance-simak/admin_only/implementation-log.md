@@ -2,7 +2,7 @@
 
 **Purpose:** chronological, technical record of the PHP backend work for the fourteen Phase 2 finance actions: five admin-only actions, eight role-scoped mutations shared with Leader, and one shared audit-log read. This file is the raw material for the Frontend API reference, so every entry must keep exact action names, request fields, defaults, response keys, ordering rules, Indonesian error copy, audit snapshot keys, and verification evidence.
 
-**Status:** Phase 2.1–2.6 complete (2026-12-11); Phase 3 complete (2026-12-12); Phase 4 complete (2026-12-12); Phase 5 complete (2026-12-13). `finance_audit_logs` exists locally (0 rows in `simak_db`), the full Phase 2 `capabilities` block ships on every `200`, `requireAdminAction()` answers the contract `401`, the shared mutation transaction skeleton is in place, the audit authority (snapshots, canonical resolvers, atomic writer, D4 lookup) and the four row locks are proven, and the FX gateway, amount helpers, `TRX-`/`ORG-` reference generators, and the full §0.C validator set with D15 precedence are in. `getPaymentItems()`, `createPaymentItem()`, `updatePaymentItem()`, and `setPaymentItemActive()` serve the design 01 list, create, edit, and deactivate/reactivate flows, and Phase 3.5 proved the admin-only guard, the exact payloads, and the `summary` / `assignment` / `obligationImpact` / audit reconciliation against raw SQL. `getHolyLandPaymentReport()` now serves the design 02 unfiltered cards and status breakdown plus the filtered transaction and obligation tables with independent pagination, and Phase 4.3 proved zero row multiplication and full numeric reconciliation. `recordJamaahPayment()` serves both the IDR and SAR paths with the frozen FX snapshot and the fail-closed `errors.exchangeRate` guard, `updateJamaahPayment()` corrects a payment across all three currency transitions with the `correct` audit trail, `verifyJamaahPayment()` / `rejectJamaahPayment()` own the money gate with a D4-idempotent audit trail, and `overrideObligationStatus()` writes the manual status plus note without touching any amount. No protected table, entrypoint, or frozen controller changed. Phase 6 is next.
+**Status:** ALL PHASES COMPLETE (2026-12-13). Phase 0–1 baseline/DDL, Phase 2.1–2.6, Phase 3, Phase 4, Phase 5, Phase 6, Phase 7, Phase 8, Phase 9 and Phase 10 are done; the task list has 0 unchecked boxes. Legacy detail: Phase 2.1–2.6 complete (2026-12-11); Phase 3 complete (2026-12-12); Phase 4 complete (2026-12-12); Phase 5 complete (2026-12-13). `finance_audit_logs` exists locally (0 rows in `simak_db`), the full Phase 2 `capabilities` block ships on every `200`, `requireAdminAction()` answers the contract `401`, the shared mutation transaction skeleton is in place, the audit authority (snapshots, canonical resolvers, atomic writer, D4 lookup) and the four row locks are proven, and the FX gateway, amount helpers, `TRX-`/`ORG-` reference generators, and the full §0.C validator set with D15 precedence are in. `getPaymentItems()`, `createPaymentItem()`, `updatePaymentItem()`, and `setPaymentItemActive()` serve the design 01 list, create, edit, and deactivate/reactivate flows, and Phase 3.5 proved the admin-only guard, the exact payloads, and the `summary` / `assignment` / `obligationImpact` / audit reconciliation against raw SQL. `getHolyLandPaymentReport()` now serves the design 02 unfiltered cards and status breakdown plus the filtered transaction and obligation tables with independent pagination, and Phase 4.3 proved zero row multiplication and full numeric reconciliation. `recordJamaahPayment()` serves both the IDR and SAR paths with the frozen FX snapshot and the fail-closed `errors.exchangeRate` guard, `updateJamaahPayment()` corrects a payment across all three currency transitions with the `correct` audit trail, `verifyJamaahPayment()` / `rejectJamaahPayment()` own the money gate with a D4-idempotent audit trail, and `overrideObligationStatus()` writes the manual status plus note without touching any amount. No protected table, entrypoint, or frozen controller changed. Phase 6 is next.
 
 **Contract:** `docs/finance-simak/admin_only/api-contract.md` (§1–§16)
 **Task plan:** `docs/finance-simak/admin_only/tasks.md` (Phases 0–10)
@@ -65,7 +65,7 @@
 | 7 — Shared audit log read endpoint | 7.1–7.3 | **Complete 2026-12-13.** 7.1–7.2 `getFinanceAuditLogs()` shipped; 7.3 verification matrix passed (`31 passed, 0 failed`) |
 | 8 — Entrypoint wiring | 8.1–8.3 | **Complete 2026-12-13.** Fourteen cases mounted on both entrypoints, additions only |
 | 9 — HTTP smoke tests and checksum verification | 9.1–9.7 | **Complete 2026-12-13.** Static checks, admin and leader HTTP matrices, rollback proofs, edge cases, checksums, and workspace hygiene all passed |
-| 10 — Handoff documentation | 10.1–10.2 | **In progress 2026-12-13.** 10.1 distillation input, SQL change list, and §15 checklist complete; 10.2 pending |
+| 10 — Handoff documentation | 10.1–10.2 | **Complete 2026-12-13.** Distillation input, SQL change list, §15 checklist, and the frontend reference `frontend-api-docs-admin-only.md` |
 
 ---
 
@@ -1987,3 +1987,34 @@ The only database schema change in the whole project is the additive audit table
 
 - 10.1 is complete: the log is complete enough to produce the Frontend API reference with zero PHP source reads.
 - 10.2 (`frontend-api-reference.md`) is next and was not started.
+
+---
+
+## Phase 10.2 — Frontend API reference and handoff (closing Phase 10)
+
+**Date:** 2026-12-13
+**Runtime:** PHP `8.2.12` (CLI) used only to validate the document's fenced JSON; no HTTP/DB probe, no frontend command.
+**Scope:** created `docs/finance-simak/admin_only/frontend-api-docs-admin-only.md`; updated `tasks.md` and this log. No `.php` or `.sql` file changed.
+
+### What changed
+
+- `frontend-api-docs-admin-only.md` is an English, zero-ambiguity integration reference with four sections:
+  1. Endpoint matrix and role access control: transport rules, the 14-action routing table (5 admin-only `401` on `leader.php`; 8 shared mutations + 1 audit read), the nine-key `capabilities`, and `scope` (`zoneLocked` for Leader).
+  2. Global envelopes, data types, status normalization (obligation and transaction precedence), the full verbatim `errors` catalogue, and the D15 precedence order.
+  3. Per-action specs grouped A–E, each with mount point, purpose, request table, verified `200` schema plus example, and business rules/edge cases.
+  4. Frontend checklist, local accounts (`admin` 1, `leader` 296 zone `F`), the `simak_db` baseline, and the deterministic verification reference.
+- Illustrative values in the examples are labelled as illustrative; field names, types, nullability, ordering and messages come from the verified contract and log.
+
+### Verification
+
+| Check | Result |
+| ----- | ------ |
+| Fenced `json` blocks extracted and decoded | `34 valid, 0 invalid` |
+| `.php` / `.sql` diff in this sub-phase | none |
+| Files created | `frontend-api-docs-admin-only.md` only |
+| Files updated | `tasks.md`, `implementation-log.md` only |
+| Unchecked boxes left in `tasks.md` | `0` |
+
+### State after this batch
+
+- **Phase 10 is closed and all phases (0–10) are complete.** The handoff document is ready for a Frontend developer or agent to integrate the 14 actions without reading PHP source.

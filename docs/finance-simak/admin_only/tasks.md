@@ -636,10 +636,12 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 > Batch note (2026-12-13): 10.1 complete. The log now carries a consolidated distillation table for all 14 actions (mount, request fields and defaults, `400` keys, `data` keys, ordering, exact success messages, evidence phase), the explicit SQL Change List (only the additive `finance_audit_logs` block from commit `a59180f` in `migrations.sql` and its `schema.sql` mirror; zero statements against the 11 protected tables), and the full 24-item contract §15 acceptance checklist with a phase citation per item. `frontend-api-reference.md` was not created; that is 10.2.
 
 ### 10.2 Frontend API reference draft
-- [ ] Produce `docs/finance-simak/admin_only/frontend-api-reference.md` from the log: action → mount point → request fields → response fields → `400`/`401` copy → ordering and pagination rules.
-- [ ] Keep it document-only; no `.php`/`.sql` change in this sub-phase.
-- [ ] Cross-check every listed field name against the log's verified payloads, not against the contract draft.
+- [x] Produce `docs/finance-simak/admin_only/frontend-api-docs-admin-only.md` from the log: action → mount point → request fields → response fields → `400`/`401` copy → ordering and pagination rules.
+- [x] Keep it document-only; no `.php`/`.sql` change in this sub-phase.
+- [x] Cross-check every listed field name against the log's verified payloads, not against the contract draft.
 - **Output:** a reference that matches the running endpoints and the recorded evidence.
+
+> Final Phase 10 note (2026-12-13): **Phase 10 is closed and the task list has 0 unchecked boxes.** `frontend-api-docs-admin-only.md` documents all 14 actions in five groups (endpoint/role matrix, envelopes and types, status normalization, the full verbatim error catalogue with D15 precedence, per-action request/response/rules, and the frontend checklist with local accounts). All 34 fenced JSON blocks validate as JSON. No `.php` or `.sql` file was touched; only the reference document and the two tracking docs changed.
 
 ---
 
