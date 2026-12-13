@@ -4140,14 +4140,21 @@ class AdminLeaderFinanceController
   }
 
   /**
-   * Required organization `description`: trimmed 1–255 characters, free text
-   * with no category list (contract §10.6).
+   * Organization `description`: trimmed 1–255 characters, free text with no
+   * category list (contract §10.6, §10.7).
+   *
+   * @param bool $required `true` on record, `false` when the stored value is kept
    */
-  private function validateOrganizationDescription(array $data, &$errors)
+  private function validateOrganizationDescription(array $data, &$errors, $required = true)
   {
     $raw = array_key_exists('description', $data) ? $data['description'] : null;
 
-    // 1. a blank or non-text description is the same required failure
+    // 1. an absent description keeps the stored value on update
+    if ($required === false && $raw === null) {
+      return null;
+    }
+
+    // 2. a blank or non-text description is the same required failure
     if (!is_string($raw) || trim($raw) === '') {
       $this->collectError($errors, 'description', self::MSG_DESCRIPTION_REQUIRED, self::VALIDATION_STAGE_TEXT);
 
@@ -5022,17 +5029,24 @@ class AdminLeaderFinanceController
 
   /**
    * Map one `organization_transactions` row to the contract §6.5 shape:
-   * `void` becomes `cancelled`, `direction` follows `type`, and `relatedJamaah`
-   * is only present while the linked account still exists.
+   * `void` becomes `cancelled`, a `correct` audit row overlays `corrected`,
+   * `direction` follows `type`, and `relatedJamaah` is only present while the
+   * linked account still exists.
    *
-   * @param array<string,mixed> $row joined row
+   * @param array<string,mixed> $row           joined row
+   * @param bool|null           $hasCorrection explicit badge, `null` to derive it (D5)
    * @return array<string,mixed>
    */
-  private function normalizeOrganizationRow(array $row)
+  private function normalizeOrganizationRow(array $row, $hasCorrection = null)
   {
     $type = (string) $row['type'];
     $occurredAt = $this->formatWibTimestamp($row['occurred_at']);
     $relatedFullName = $this->nullIfBlank($row['related_full_name']);
+
+    // 1. an explicit flag wins; otherwise the audit trail supplies the D5 badge
+    $hasCorrection = $hasCorrection === null
+      ? $this->shouldTreatAsCorrected(self::AUDIT_ENTITY_ORGANIZATION, $row, null)
+      : $hasCorrection === true;
 
     return [
       'id' => (int) $row['id'],
@@ -5049,7 +5063,7 @@ class AdminLeaderFinanceController
         'fullName' => $relatedFullName,
       ],
       'zone' => (string) $row['zone'],
-      'status' => $this->normalizeTransactionStatus(self::STATUS_SOURCE_ORGANIZATION, $row['status']),
+      'status' => $this->normalizeTransactionStatus(self::STATUS_SOURCE_ORGANIZATION, $row['status'], $hasCorrection),
       'notes' => $this->nullIfBlank($row['notes']),
       'recordedBy' => $this->nullIfBlank($row['recorded_by_name']),
     ];
@@ -8486,6 +8500,165 @@ class AdminLeaderFinanceController
     } catch (Throwable $e) {
       $this->rollbackMutation();
       $this->respondServerError('Failed to record the organization transaction', $e);
+    }
+  }
+
+  /**
+   * Correct one organization cash row, keeping its reference number.
+   *
+   * The stored enum stays `posted`, so the corrected row keeps counting toward
+   * income, expense, and balance while the `corrected` badge is derived from the
+   * `finance_audit_logs` trail on every later read (decision D5, contract §10.7).
+   *
+   * @param array<string,mixed> $data request payload
+   */
+  public function updateOrganizationTransaction($data)
+  {
+    // 0. a missing body must behave like an empty one, never a type error
+    $data = is_array($data) ? $data : [];
+
+    // 1. resolve the caller from the session; a body `zone` never widens the scope
+    $errors = [];
+    $context = $this->getFinanceContext([], $errors);
+    $scope = $context['scope'];
+
+    // 2. the target must exist and must still be editable
+    $transactionId = $this->validateTransactionId($data, $errors);
+    $existing = $this->assertOrganizationTransactionExists($transactionId, $errors);
+
+    if ($existing !== null) {
+      $this->assertOrganizationTransactionEditable($existing, $errors);
+    }
+
+    // 3. the write zone defaults to the stored one; only an admin may move the row (D9)
+    $storedZone = $existing === null ? null : $this->nullIfBlank($existing['zone']);
+    $zone = $this->resolveOrganizationWriteZone($context, $data, $errors, $storedZone);
+
+    // 4. validate in D15 order: enum, amount, text, linked jamaah, then the date
+    $type = $this->validateOrganizationType($data, $errors, false);
+    $amount = $this->assertIdrAmount($data, 'amount', false, $errors);
+    $description = $this->validateOrganizationDescription($data, $errors, false);
+
+    // 4a. an absent text key keeps the stored value; `null` clears it where §10.7 allows
+    $partyProvided = array_key_exists('party', $data);
+    $party = $partyProvided ? $this->validateParty($data, $errors) : null;
+    $relatedProvided = array_key_exists('relatedUserId', $data);
+    $relatedUserId = $relatedProvided ? $this->validateRelatedUserId($data, $errors) : null;
+    $notesProvided = array_key_exists('notes', $data);
+    $notes = $notesProvided ? $this->validateNotes($data, $errors) : null;
+    $occurredAt = $this->validateOccurredAt($data, $errors, false);
+
+    // 5. a linked jamaah must exist inside the post-edit zone
+    if ($relatedUserId !== null) {
+      $this->assertRelatedJamaahExists($relatedUserId, $zone, $errors);
+    }
+
+    // 6. a correction always carries its reason
+    $note = $this->validateNote($data, true, $errors);
+    $this->assertValidInput($errors);
+
+    try {
+      // 7. one transaction owns the correction and its single audit row
+      $this->beginMutation();
+
+      // 8. lock the row before reading its before snapshot
+      $locked = $this->lockOrganizationTransaction($transactionId);
+
+      if ($locked === null) {
+        // the row disappeared between the existence check and the lock
+        $this->rollbackMutation();
+        $this->collectError($errors, 'transactionId', self::MSG_TRANSACTION_NOT_FOUND, self::VALIDATION_STAGE_TARGET);
+        $this->assertValidInput($errors);
+      }
+
+      // 9. a leader may only correct a row inside the session zone
+      if (
+        ($scope['zoneLocked'] ?? false) === true
+        && $this->trimOrNull($locked['zone']) !== $this->trimOrNull($scope['zone'] ?? null)
+      ) {
+        // respond() refuses to emit with an open transaction, so close it first
+        $this->rollbackMutation();
+        $this->requireLeaderZoneMatch($scope, $locked['zone']);
+      }
+
+      // 10. re-check the void guard on the locked row; the pre-check is not authoritative
+      if (!$this->assertOrganizationTransactionEditable($locked, $errors)) {
+        $this->rollbackMutation();
+        $this->assertValidInput($errors);
+      }
+
+      // 11. the before snapshot is read from the locked row (auto-detects an earlier correction)
+      $before = $this->buildOrganizationSnapshot($locked);
+
+      // 12. merge the untouched fields with the stored values
+      $type = $type === null ? (string) $locked['type'] : $type;
+      $amount = $amount === null
+        ? $this->toIdrInt($locked['amount_idr'], 'Stored organization amount')
+        : (int) $amount;
+      $description = $description === null ? (string) $locked['description'] : $description;
+      $party = $partyProvided ? $party : $this->nullIfBlank($locked['party_name']);
+      $relatedUserId = $relatedProvided
+        ? $relatedUserId
+        : ($locked['related_user_id'] === null ? null : (int) $locked['related_user_id']);
+      $notes = $notesProvided ? $notes : $this->nullIfBlank($locked['notes']);
+      $occurredAt = $occurredAt === null ? (string) $locked['occurred_at'] : $occurredAt;
+
+      // 13. rewrite the mutable columns; `reference_no` and `status` are never touched
+      $update = $this->conn->prepare(
+        'UPDATE organization_transactions
+          SET zone = :zone,
+            type = :type,
+            amount_idr = :amount_idr,
+            description = :description,
+            party_name = :party_name,
+            related_user_id = :related_user_id,
+            occurred_at = :occurred_at,
+            notes = :notes
+          WHERE id = :transaction_id'
+      );
+      $update->bindValue(':zone', $zone, PDO::PARAM_STR);
+      $update->bindValue(':type', $type, PDO::PARAM_STR);
+      $update->bindValue(':amount_idr', (int) $amount, PDO::PARAM_INT);
+      $update->bindValue(':description', $description, PDO::PARAM_STR);
+      $update->bindValue(':party_name', $party, $party === null ? PDO::PARAM_NULL : PDO::PARAM_STR);
+      $update->bindValue(':related_user_id', $relatedUserId, $relatedUserId === null ? PDO::PARAM_NULL : PDO::PARAM_INT);
+      $update->bindValue(':occurred_at', $occurredAt, PDO::PARAM_STR);
+      $update->bindValue(':notes', $notes, $notes === null ? PDO::PARAM_NULL : PDO::PARAM_STR);
+      $update->bindValue(':transaction_id', (int) $transactionId, PDO::PARAM_INT);
+      $update->execute();
+
+      // 14. read the corrected row back so the payload and the snapshot agree
+      $transactionRow = $this->fetchOrganizationTransactionRow($transactionId);
+
+      if ($transactionRow === null) {
+        throw new RuntimeException('updateOrganizationTransaction(): corrected transaction could not be read back');
+      }
+
+      // 15. one correct audit row: post-edit zone, original ORG reference, full snapshots
+      $auditId = $this->insertFinanceAuditLog(
+        $context,
+        self::AUDIT_ACTION_CORRECT,
+        self::AUDIT_ENTITY_ORGANIZATION,
+        (int) $transactionId,
+        $this->resolveAuditReferenceNo(self::AUDIT_ENTITY_ORGANIZATION, $transactionRow),
+        $this->nullIfBlank($transactionRow['zone']),
+        $before,
+        $this->buildOrganizationSnapshot($transactionRow, true),
+        $note
+      );
+
+      // 16. the correction only exists once the audit row commits too
+      $this->commitMutation();
+
+      $this->respond(200, 'success', 'Transaksi keuangan organisasi berhasil diperbarui.', [
+        'capabilities' => $context['capabilities'],
+        'scope' => $scope,
+        'transaction' => $this->normalizeOrganizationRow($transactionRow, true),
+        'auditId' => $auditId,
+      ]);
+    } catch (Throwable $e) {
+      $this->rollbackMutation();
+      $this->respondServerError('Failed to update the organization transaction', $e);
     }
   }
 

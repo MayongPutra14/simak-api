@@ -502,9 +502,9 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 - **Output:** contract §10.6 payload; no pilgrim money touches organization totals.
 
 ### 6.2 `update_organization_transaction`
-- [ ] Forbid editing a `void` row with `Transaksi yang dibatalkan tidak dapat diubah.`
-- [ ] Allow an admin to move a row between zones; force the leader's session zone and ignore a body `zone`.
-- [ ] Keep the same `reference_no`, keep the stored status `posted`, and write one `correct` audit row whose `afterValues.status` is `corrected`.
+- [x] Forbid editing a `void` row with `Transaksi yang dibatalkan tidak dapat diubah.`
+- [x] Allow an admin to move a row between zones; force the leader's session zone and ignore a body `zone`.
+- [x] Keep the same `reference_no`, keep the stored status `posted`, and write one `correct` audit row whose `afterValues.status` is `corrected`.
 - **Output:** contract §10.7 payload; later reads emit `corrected` and the row still counts toward the balance.
 
 ### 6.3 `void_organization_transaction`
