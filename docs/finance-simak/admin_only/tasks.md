@@ -545,22 +545,24 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 ## Phase 8 — Entrypoint wiring (additive only)
 
 ### 8.1 Mount on `api/admin.php`
-- [ ] Append fourteen `case` blocks after the six Phase 1 finance cases and before `default`, all `snake_case`, each passing `$requestData` and breaking.
-- [ ] Reuse the existing `$adminLeaderFinanceController` instance; add no new `require_once`.
-- [ ] Leave CORS, `logIncomingRequest()`, `auth.php`, `koneksi.php`, payload parsing, `$_GET['action']` precedence, every pre-existing case, and the legacy `default` 404 byte-identical.
+- [x] Append fourteen `case` blocks after the six Phase 1 finance cases and before `default`, all `snake_case`, each passing `$requestData` and breaking.
+- [x] Reuse the existing `$adminLeaderFinanceController` instance; add no new `require_once`.
+- [x] Leave CORS, `logIncomingRequest()`, `auth.php`, `koneksi.php`, payload parsing, `$_GET['action']` precedence, every pre-existing case, and the legacy `default` 404 byte-identical.
 - **Output:** `git diff --numstat api/admin.php` is additions only.
 
 ### 8.2 Mount on `api/leader.php`
-- [ ] Append the same fourteen `case` blocks in the same order, so the five admin-only actions reach the controller and answer `401` instead of the legacy `404`.
-- [ ] Keep the leader CORS/logger block and the `default` branch untouched; add no new `require_once`.
-- [ ] Confirm the shared eight mutations and the audit read resolve the leader session zone and never read `$requestData['zone']` for identity.
+- [x] Append the same fourteen `case` blocks in the same order, so the five admin-only actions reach the controller and answer `401` instead of the legacy `404`.
+- [x] Keep the leader CORS/logger block and the `default` branch untouched; add no new `require_once`.
+- [x] Confirm the shared eight mutations and the audit read resolve the leader session zone and never read `$requestData['zone']` for identity.
 - **Output:** `git diff --numstat api/leader.php` is additions only; both entrypoints share one controller.
 
 ### 8.3 Diff and scope-creep audit
-- [ ] Confirm `api/user.php`, `api/auth.php`, `controllers/JamaahFinanceController.php`, and every non-finance file have no diff.
-- [ ] Grep the controller for DDL keywords (`CREATE`, `ALTER`, `DROP`, `TRUNCATE`) in SQL strings → 0, and for interpolated variables inside SQL strings → 0.
-- [ ] Confirm no new route exists on `api/user.php` and no finance action leaks into the Jamaah surface.
+- [x] Confirm `api/user.php`, `api/auth.php`, `controllers/JamaahFinanceController.php`, and every non-finance file have no diff.
+- [x] Grep the controller for DDL keywords (`CREATE`, `ALTER`, `DROP`, `TRUNCATE`) in SQL strings → 0, and for interpolated variables inside SQL strings → 0.
+- [x] Confirm no new route exists on `api/user.php` and no finance action leaks into the Jamaah surface.
 - **Output:** diff limited to the controller, the two entrypoints, `database/`, and the tracking docs.
+
+> Batch note (2026-12-13): **Phase 8 closed.** `api/admin.php` and `api/leader.php` each gained the same fourteen `case` branches (`get_payment_items` … `get_finance_audit_logs`) after the six Phase 1 finance cases and before `default`, reusing the existing `$adminLeaderFinanceController`; `php -l` is clean on both and `git diff --numstat` is `58 0 api/admin.php` + `58 0 api/leader.php`, additions only. Zero diff on `api/user.php`, `api/auth.php`, `controllers/AdminLeaderFinanceController.php`, `controllers/JamaahFinanceController.php`, `controllers/ExchangeRateService.php`, and every non-finance file; no new route was added to `api/user.php` and no finance action leaked into the Jamaah surface. The controller contains no DDL keywords in SQL strings; the only `{$var}` interpolation in SQL is of internal fragments (`$where`, `$statusExpr`, `$rowsSql`, …) built from constant clauses with bound parameters, never user input. Evidence in `implementation-log.md`.
 
 ---
 

@@ -176,6 +176,64 @@ switch ($action) {
     $adminLeaderFinanceController->getFinanceTransactionHistory($requestData);
     break;
 
+  // FINANCE (PHASE 2 SHARED MUTATIONS, PAYMENT ITEMS, HOLY LAND, AUDIT)
+  // every action below resolves identity, role, and zone from the session
+  case 'get_payment_items':
+    $adminLeaderFinanceController->getPaymentItems($requestData);
+    break;
+
+  case 'create_payment_item':
+    $adminLeaderFinanceController->createPaymentItem($requestData);
+    break;
+
+  case 'update_payment_item':
+    $adminLeaderFinanceController->updatePaymentItem($requestData);
+    break;
+
+  case 'set_payment_item_active':
+    $adminLeaderFinanceController->setPaymentItemActive($requestData);
+    break;
+
+  case 'get_holy_land_payment_report':
+    $adminLeaderFinanceController->getHolyLandPaymentReport($requestData);
+    break;
+
+  case 'record_jamaah_payment':
+    $adminLeaderFinanceController->recordJamaahPayment($requestData);
+    break;
+
+  case 'update_jamaah_payment':
+    $adminLeaderFinanceController->updateJamaahPayment($requestData);
+    break;
+
+  case 'verify_jamaah_payment':
+    $adminLeaderFinanceController->verifyJamaahPayment($requestData);
+    break;
+
+  case 'reject_jamaah_payment':
+    $adminLeaderFinanceController->rejectJamaahPayment($requestData);
+    break;
+
+  case 'override_obligation_status':
+    $adminLeaderFinanceController->overrideObligationStatus($requestData);
+    break;
+
+  case 'record_organization_transaction':
+    $adminLeaderFinanceController->recordOrganizationTransaction($requestData);
+    break;
+
+  case 'update_organization_transaction':
+    $adminLeaderFinanceController->updateOrganizationTransaction($requestData);
+    break;
+
+  case 'void_organization_transaction':
+    $adminLeaderFinanceController->voidOrganizationTransaction($requestData);
+    break;
+
+  case 'get_finance_audit_logs':
+    $adminLeaderFinanceController->getFinanceAuditLogs($requestData);
+    break;
+
   default:
     http_response_code(404);
     echo json_encode([

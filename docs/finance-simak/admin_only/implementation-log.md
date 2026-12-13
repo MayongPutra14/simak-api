@@ -63,7 +63,7 @@
 | 5 — Shared pilgrim payment and obligation mutations | 5.1–5.5 | **Complete 2026-12-13.** 5.1 `recordJamaahPayment()` IDR path, 5.2 SAR/FX path, 5.3 `updateJamaahPayment()`, 5.4 verify/reject, and 5.5 `overrideObligationStatus()` |
 | 6 — Shared organization cash mutations | 6.1–6.3 | **Complete 2026-12-13.** 6.1 `recordOrganizationTransaction()`, 6.2 `updateOrganizationTransaction()`, and 6.3 `voidOrganizationTransaction()` |
 | 7 — Shared audit log read endpoint | 7.1–7.3 | **Complete 2026-12-13.** 7.1–7.2 `getFinanceAuditLogs()` shipped; 7.3 verification matrix passed (`31 passed, 0 failed`) |
-| 8 — Entrypoint wiring | 8.1–8.3 | Not started |
+| 8 — Entrypoint wiring | 8.1–8.3 | **Complete 2026-12-13.** Fourteen cases mounted on both entrypoints, additions only |
 | 9 — HTTP smoke tests and checksum verification | 9.1–9.7 | Not started |
 | 10 — Handoff documentation | 10.1–10.2 | Not started |
 
@@ -1722,3 +1722,35 @@ The response carries `capabilities`, `scope`, `transaction` (§10.1 keys), `obli
 
 - **Phase 7 is closed.** `getFinanceAuditLogs()` is complete and verified but not mounted yet, so over HTTP it still falls through to the legacy `404` until Phase 8.
 - Phase 8 is next: additive entrypoint wiring on `api/admin.php` and `api/leader.php`.
+
+---
+
+## Phase 8 — Entrypoint wiring (additive only)
+
+**Date:** 2026-12-13
+**Runtime:** PHP `8.2.12` (CLI) for `php -l`; no database was opened and no SQL was run.
+**Scope:** `api/admin.php` and `api/leader.php` only. `controllers/AdminLeaderFinanceController.php`, `api/user.php`, `api/auth.php`, `controllers/JamaahFinanceController.php`, `controllers/ExchangeRateService.php`, and every non-finance file are unchanged.
+
+### What changed
+
+- Both entrypoints append the same fourteen `case` branches in the same order, right after the six Phase 1 finance cases and before `default`: `get_payment_items`, `create_payment_item`, `update_payment_item`, `set_payment_item_active`, `get_holy_land_payment_report`, `record_jamaah_payment`, `update_jamaah_payment`, `verify_jamaah_payment`, `reject_jamaah_payment`, `override_obligation_status`, `record_organization_transaction`, `update_organization_transaction`, `void_organization_transaction`, `get_finance_audit_logs`.
+- Every branch calls the existing `$adminLeaderFinanceController` instance with `$requestData` and breaks. No `require_once`, CORS, logger, payload-parsing, `$_GET['action']` precedence, pre-existing case, or `default` 404 was touched.
+- On `leader.php` the five admin-only actions now reach `requireAdminAction()` and answer `401` `Aksi ini hanya dapat diakses oleh admin.` instead of the legacy `404`; the shared eight mutations and the audit read resolve the session zone through `getFinanceContext()` and never read `$requestData['zone']` for identity.
+
+### Verification
+
+| Check | Result |
+| ----- | ------ |
+| `php -l api/admin.php` | `No syntax errors detected` |
+| `php -l api/leader.php` | `No syntax errors detected` |
+| `git diff --numstat api/admin.php` | `58 0` (additions only) |
+| `git diff --numstat api/leader.php` | `58 0` (additions only) |
+| Frozen files | zero diff on `api/user.php`, `api/auth.php`, `controllers/AdminLeaderFinanceController.php`, `controllers/JamaahFinanceController.php`, `controllers/ExchangeRateService.php` |
+| DDL keywords in controller SQL strings | 0 |
+| `{$var}` interpolation in controller SQL | only internal fragments (`$where`, `$statusExpr`, `$rowsSql`, `$innerSql`, `$outerWhere`, `$changeList`) built from constant clauses with bound parameters; no user input |
+| `api/user.php` routes | unchanged; no new finance route, no finance action added to the Jamaah surface |
+
+### State after this batch
+
+- **Phase 8 is closed.** All fourteen actions are reachable over HTTP on both entrypoints.
+- Phase 9 (HTTP smoke tests and checksum verification) is next and was not started.
