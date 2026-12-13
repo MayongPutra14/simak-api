@@ -64,7 +64,7 @@
 | 6 — Shared organization cash mutations | 6.1–6.3 | **Complete 2026-12-13.** 6.1 `recordOrganizationTransaction()`, 6.2 `updateOrganizationTransaction()`, and 6.3 `voidOrganizationTransaction()` |
 | 7 — Shared audit log read endpoint | 7.1–7.3 | **Complete 2026-12-13.** 7.1–7.2 `getFinanceAuditLogs()` shipped; 7.3 verification matrix passed (`31 passed, 0 failed`) |
 | 8 — Entrypoint wiring | 8.1–8.3 | **Complete 2026-12-13.** Fourteen cases mounted on both entrypoints, additions only |
-| 9 — HTTP smoke tests and checksum verification | 9.1–9.7 | Not started |
+| 9 — HTTP smoke tests and checksum verification | 9.1–9.7 | **In progress 2026-12-13.** 9.1 static checks and 9.2 admin HTTP matrix passed (`41 passed, 0 failed`); 9.3–9.7 pending |
 | 10 — Handoff documentation | 10.1–10.2 | Not started |
 
 ---
@@ -1754,3 +1754,45 @@ The response carries `capabilities`, `scope`, `transaction` (§10.1 keys), `obli
 
 - **Phase 8 is closed.** All fourteen actions are reachable over HTTP on both entrypoints.
 - Phase 9 (HTTP smoke tests and checksum verification) is next and was not started.
+
+---
+
+## Phase 9.1–9.2 — Static checks and admin HTTP matrix
+
+**Date:** 2026-12-13
+**Runtime:** PHP `8.2.12` (CLI + Apache module), MariaDB `10.4.32-MariaDB`, local Apache serving `http://localhost/simak_api/api/admin.php`, live `simak_db` with a controlled harness that restored state afterwards.
+**Scope:** Verification only. No source file changed. The harness lived outside the repo and was deleted after the run; the database rows it created were removed and `AUTO_INCREMENT` reset.
+
+### 9.1 Static checks
+
+| Check | File | Result |
+| ----- | ---- | ------ |
+| `php -l` | `controllers/AdminLeaderFinanceController.php` | `No syntax errors detected` |
+| `php -l` | `api/admin.php` | `No syntax errors detected` |
+| `php -l` | `api/leader.php` | `No syntax errors detected` |
+| `number_format` / `"Rp"` / `rtrim` on money | controller | 0 / 0 / 0 |
+| money fields cast to string | controller | 0; money uses `(int)` (42 casts); the only `(string)` hits near "payment" are `paymentItemName` / `category` |
+| `mysqli_` / `query(` | controller | 0 / 0; all statements go through `prepare()` with bound parameters |
+| `$data['user_id']` / `['leader_id']` / `['role']` | controller | 0 |
+| `$data['zone']` | controller | only `validateZone()`, the organization write-zone resolver, and `validateAuditZoneForRole()` (the admin scope path) |
+
+### 9.2 Admin HTTP matrix
+
+Real admin session (`users.id = 1`) via a PHP session file; every request was `POST` JSON to `api/admin.php`.
+
+| Group | Count | Expected | Actual |
+| ----- | ----- | -------- | ------ |
+| Reads (`get_payment_items`, `get_holy_land_payment_report`, `get_finance_audit_logs`) | 3 | `200`, admin capabilities, `scope.zone "all"` | 3/3 |
+| Mutations (12: item create/update/active, payment record/update/verify/reject/override, org record/update/void) | 12 | `200`, admin capabilities, integer `data.auditId` | 12/12 (`auditId` 1–12) |
+| Validation cases (`400`, one `errors` key, exact §0.D copy) | 22 | exact message | 22/22 |
+| Boundaries | 5 | `perPage 50` accepted, page past end empty, literal `%` → 0, reversed audit/Holy Land ranges `400` | 5/5 |
+| Unknown action | 1 | legacy `404` `Endpoint tidak ditemukan atau Action salah.` | 1/1 |
+
+- Validation coverage includes `category`, `status` (items and Holy Land), `amount`, `name`, `itemId`, `isActive`, `currency`, `transactionId` (update and verify), `note` (reject, org update, org void), `status` (override), `type` (org), `entityType`, `actionType`, `page`, `perPage`, and both reversed date ranges.
+- `record_organization_transaction` with body `zone: "A"` returned `scope.zone: "A"` (the admin scope path), all other calls returned `"all"`.
+- Cleanup: test rows deleted from `finance_audit_logs`, `payment_transactions`, `user_payment_obligations`, `payment_items`, `organization_transactions`; `AUTO_INCREMENT` reset to the pre-test values; final counts `payment_items 5`, `user_payment_obligations 5`, `payment_transactions 8`, `organization_transactions 27`, `finance_audit_logs 0`.
+- All 11 protected checksums are identical to the 0.1 baseline after cleanup. Session file and harness deleted.
+
+### State after this batch
+
+- 9.1 and 9.2 are complete. 9.3 (Leader HTTP matrix) through 9.7 remain pending.

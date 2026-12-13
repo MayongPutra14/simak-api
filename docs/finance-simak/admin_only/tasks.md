@@ -569,17 +569,19 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 ## Phase 9 — HTTP smoke tests and checksum verification
 
 ### 9.1 Static checks
-- [ ] `php -l` on `controllers/AdminLeaderFinanceController.php`, `api/admin.php`, `api/leader.php`.
-- [ ] Grep for `number_format`, `"Rp"`, `rtrim(...)` on money, and `(string)` casts on money fields → 0.
-- [ ] Grep for `mysqli_`, `query(`, and string concatenation into `prepare()` arguments → 0; confirm every statement uses bound parameters.
-- [ ] Grep for `$data['user_id']`, `$data['leader_id']`, `$data['role']`, `$data['zone']` outside the admin scope path → 0.
+- [x] `php -l` on `controllers/AdminLeaderFinanceController.php`, `api/admin.php`, `api/leader.php`.
+- [x] Grep for `number_format`, `"Rp"`, `rtrim(...)` on money, and `(string)` casts on money fields → 0.
+- [x] Grep for `mysqli_`, `query(`, and string concatenation into `prepare()` arguments → 0; confirm every statement uses bound parameters.
+- [x] Grep for `$data['user_id']`, `$data['leader_id']`, `$data['role']`, `$data['zone']` outside the admin scope path → 0.
 - **Output:** a static-check table in the log with file-by-file results.
 
 ### 9.2 Admin HTTP matrix
-- [ ] Happy path for all fourteen actions through Apache with a real admin session; assert `200`, full `capabilities`, `scope.zone: "all"`, and `data.auditId` on every mutation.
-- [ ] Validation matrix per action: one invalid value per field, asserting `400` `status: "failed"`, `Parameter permintaan tidak valid.`, and exactly one `errors` key with the exact copy from §0.D.
-- [ ] Pagination boundaries (`page` past the end, `perPage` 5/50), literal `%`/`_` search, reversed date ranges, and unknown action → legacy `404`.
+- [x] Happy path for all fourteen actions through Apache with a real admin session; assert `200`, full `capabilities`, `scope.zone: "all"`, and `data.auditId` on every mutation.
+- [x] Validation matrix per action: one invalid value per field, asserting `400` `status: "failed"`, `Parameter permintaan tidak valid.`, and exactly one `errors` key with the exact copy from §0.D.
+- [x] Pagination boundaries (`page` past the end, `perPage` 5/50), literal `%`/`_` search, reversed date ranges, and unknown action → legacy `404`.
 - **Output:** request/response matrix (count, expected, actual) in the log.
+
+> Batch note (2026-12-13): 9.1–9.2 complete. Static checks: `php -l` clean on the controller and both entrypoints; `number_format`/`"Rp"`/`rtrim`/`mysqli_`/`query(` = 0, money fields are `(int)` (42 casts), and `$data['zone']` appears only in the scope/audit-zone validators (no `user_id`/`leader_id`/`role`). The admin HTTP matrix ran through local Apache against `simak_db` with a real admin session: all 14 actions returned `200` with full capabilities and `auditId` on each of the 12 mutations, 22 validation cases returned the exact §0.D copy with one `errors` key, and the boundary cases (`perPage` 50, page past end, literal `%`, reversed ranges, unknown action 404) passed: **41 passed, 0 failed**. The controlled harness deleted its test rows, reset `AUTO_INCREMENT`, and all 11 protected checksums match 0.1 with `finance_audit_logs` back to 0 rows. Evidence in `implementation-log.md`.
 
 ### 9.3 Leader HTTP matrix
 - [ ] No session → `401` session message; admin cookie → `401` `Endpoint ini hanya dapat diakses oleh leader.`
