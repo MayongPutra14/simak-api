@@ -520,16 +520,16 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 ## Phase 7 — Shared audit log read endpoint
 
 ### 7.1 `get_finance_audit_logs` query and visibility
-- [ ] Implement the action with `search`, `zone`, `entityType`, `actionType`, `startDate`, `endDate`, `page`, `perPage` (default `10`).
-- [ ] Admin: every row, all zones `A`–`F` **and** `zone IS NULL` (Global payment items). Leader: `zone = :session_zone` only, Global rows never returned, and `zone: "global"` rejected with `zone harus 'all' atau zona Anda sendiri.`
-- [ ] Apply the zone scope in SQL before `LIMIT`; order `created_at DESC, id DESC`.
+- [x] Implement the action with `search`, `zone`, `entityType`, `actionType`, `startDate`, `endDate`, `page`, `perPage` (default `10`).
+- [x] Admin: every row, all zones `A`–`F` **and** `zone IS NULL` (Global payment items). Leader: `zone = :session_zone` only, Global rows never returned, and `zone: "global"` rejected with `zone harus 'all' atau zona Anda sendiri.`
+- [x] Apply the zone scope in SQL before `LIMIT`; order `created_at DESC, id DESC`.
 - **Output:** contract §11.1 visibility matrix proven for both roles.
 
 ### 7.2 Row shaping, summary, and filter options
-- [ ] Emit `id`, `occurredAt`, `date`, `actor {userId, fullName, role}`, `actionType`, `actionLabel`, `entityType`, `entityLabel`, `entityId`, `referenceNo`, `zone`, `zoneLabel`, `beforeValues`, `afterValues`, `changedKeys`, `note`.
-- [ ] Decode `before_values` / `after_values` into objects (never strings) and derive `changedKeys` with D14; `[]` on create.
-- [ ] Build `summary` (`totalActivities`, `todayActivities`, `changeActivities`, `entityTypeCount`) over the **filtered** set, and `filterOptions` server-scoped (`zones` = `global` + A–F for admin, one zone for leader).
-- [ ] Keep `search` literal and case-insensitive over actor name, `reference_no`, entity label, and `entity_id`; make the date range inclusive on the WIB date.
+- [x] Emit `id`, `occurredAt`, `date`, `actor {userId, fullName, role}`, `actionType`, `actionLabel`, `entityType`, `entityLabel`, `entityId`, `referenceNo`, `zone`, `zoneLabel`, `beforeValues`, `afterValues`, `changedKeys`, `note`.
+- [x] Decode `before_values` / `after_values` into objects (never strings) and derive `changedKeys` with D14; `[]` on create.
+- [x] Build `summary` (`totalActivities`, `todayActivities`, `changeActivities`, `entityTypeCount`) over the **filtered** set, and `filterOptions` server-scoped (`zones` = `global` + A–F for admin, one zone for leader).
+- [x] Keep `search` literal and case-insensitive over actor name, `reference_no`, entity label, and `entity_id`; make the date range inclusive on the WIB date.
 - **Output:** contract §11.1 payload; no stored value is rewritten on read.
 
 ### 7.3 Audit verification matrix

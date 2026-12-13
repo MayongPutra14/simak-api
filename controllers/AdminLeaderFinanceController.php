@@ -386,6 +386,47 @@ class AdminLeaderFinanceController
     'void',
   ];
 
+  /** Audit `actionLabel` map, verbatim contract §6.1 (contract §7.5). */
+  private const AUDIT_ACTION_LABELS = [
+    'create' => 'Pembuatan',
+    'update' => 'Pembaruan',
+    'correct' => 'Koreksi',
+    'manual_override' => 'Manual Override',
+    'deactivate' => 'Penonaktifan',
+    'reactivate' => 'Pengaktifan',
+    'verify' => 'Verifikasi',
+    'reject' => 'Penolakan',
+    'void' => 'Pembatalan Transaksi',
+  ];
+
+  /** Audit `entityLabel` map, verbatim contract §6.2 (contract §7.5). */
+  private const AUDIT_ENTITY_LABELS = [
+    'payment_item' => 'Pos Tagihan',
+    'jamaah_payment' => 'Pembayaran Jamaah',
+    'jamaah_obligation' => 'Kewajiban Jamaah',
+    'organization_transaction' => 'Kas Organisasi',
+  ];
+
+  /** D14: canonical §14.3 snapshot keys per entity, compared in this order. */
+  private const AUDIT_SNAPSHOT_KEYS = [
+    'payment_item' => ['name', 'description', 'category', 'amount', 'isActive'],
+    'jamaah_payment' => [
+      'obligationId', 'userId', 'amount', 'currency', 'originalCurrency', 'originalAmount',
+      'exchangeRate', 'exchangeRateDate', 'method', 'paidAt', 'status', 'notes',
+    ],
+    'jamaah_obligation' => ['status', 'statusNote'],
+    'organization_transaction' => [
+      'zone', 'type', 'amount', 'description', 'party', 'relatedUserId', 'occurredAt', 'status', 'notes',
+    ],
+  ];
+
+  /** Actions counted as a status/definition change (contract §11.1). */
+  private const AUDIT_CHANGE_ACTIONS = ['update', 'correct', 'verify', 'reject', 'manual_override'];
+
+  /** `zoneLabel` for the nullable Global payment-item zone (contract §7.5). */
+  private const AUDIT_ZONE_LABEL_GLOBAL = 'Global';
+  private const AUDIT_ZONE_LABEL_PREFIX = 'Zona ';
+
   /** Column limits for the write payloads, enforced before SQL. */
   private const ITEM_NAME_MAX_LENGTH = 150;
   private const DESCRIPTION_MAX_LENGTH = 255;
@@ -1017,6 +1058,105 @@ class AdminLeaderFinanceController
       ]);
     } catch (Throwable $e) {
       $this->respondServerError('Failed to build the finance transaction history', $e);
+    }
+  }
+
+  // =========================================================================
+  // AUDIT LOG READ (tasks.md §7.1–7.2, contract §11.1)
+  // =========================================================================
+
+  /**
+   * Build the design 03 audit trail (contract §11.1).
+   *
+   * The zone scope is role-aware and applied in SQL before `LIMIT`: an admin may
+   * read every zone plus the Global (`zone IS NULL`) payment items, while a
+   * leader is pinned to the session zone and never sees a Global row. `summary`
+   * follows every filter; the endpoint is read-only (contract §14.5).
+   */
+  public function getFinanceAuditLogs($data)
+  {
+    // 0. a missing body must behave like an empty one, never a type error
+    $data = is_array($data) ? $data : [];
+
+    // 1. resolve the caller with the audit zone mode; `batch` is not an audit filter
+    $errors = [];
+    $context = $this->getFinanceContext(
+      $this->withoutBatchFilter($data),
+      $errors,
+      self::SCOPE_ZONE_AUDIT
+    );
+    $scope = $context['scope'];
+
+    // 2. validate the remaining filters; the zone already came from the audit scope
+    $search = $this->validateSearch($data, $errors);
+    $entityType = $this->validateEnum(
+      $data,
+      'entityType',
+      self::AUDIT_ENTITY_FILTERS,
+      self::FILTER_ALL,
+      self::MSG_ENTITY_TYPE,
+      $errors,
+      self::VALIDATION_STAGE_ENUM
+    );
+    $actionType = $this->validateEnum(
+      $data,
+      'actionType',
+      self::AUDIT_ACTION_FILTERS,
+      self::FILTER_ALL,
+      self::MSG_ACTION_TYPE,
+      $errors,
+      self::VALIDATION_STAGE_ENUM
+    );
+    $startDate = $this->validateIsoDate($data, 'startDate', self::MSG_START_DATE, $errors);
+    $endDate = $this->validateIsoDate($data, 'endDate', self::MSG_END_DATE, $errors);
+    $this->validateDateRange($startDate, $endDate, $errors);
+    $pagination = $this->validatePagination($data, $errors);
+    $this->assertValidInput($errors);
+
+    try {
+      // 3. pin the connection to WIB before the inclusive date range is computed
+      $this->prepareFinanceSession();
+
+      $filters = [
+        'search' => $search,
+        'entityType' => $entityType,
+        'actionType' => $actionType,
+        'startDate' => $startDate,
+        'endDate' => $endDate,
+      ];
+
+      // 4. the cards and the rows share one filtered WHERE, so the counts match the page
+      $summary = $this->fetchAuditLogSummary($scope, $filters);
+      $total = $summary['totalActivities'];
+      $totalPages = $total > 0 ? (int) ceil($total / $pagination['perPage']) : 0;
+
+      // 5. a page past the last row (or an empty result) yields items: []
+      $items = [];
+
+      if ($total > 0 && $pagination['page'] <= $totalPages) {
+        $offset = ($pagination['page'] - 1) * $pagination['perPage'];
+        $items = $this->fetchAuditLogPage($scope, $filters, $pagination['perPage'], $offset);
+      }
+
+      $this->respond(200, 'success', 'Log audit keuangan berhasil diambil.', [
+        'capabilities' => $context['capabilities'],
+        'scope' => $scope,
+        'summary' => $summary,
+        'items' => array_values($items),
+        'filterOptions' => [
+          'zones' => $this->buildAuditZoneOptions($scope),
+          'entityTypes' => $this->buildAuditEnumOptions(self::AUDIT_ENTITY_FILTERS),
+          'actionTypes' => $this->buildAuditEnumOptions(self::AUDIT_ACTION_FILTERS),
+        ],
+        'pagination' => [
+          'page' => $pagination['page'],
+          'perPage' => $pagination['perPage'],
+          'total' => $total,
+          'totalPages' => $totalPages,
+        ],
+      ]);
+    } catch (Throwable $e) {
+      $this->respondServerError('Failed to build the finance audit log', $e);
     }
   }
 
@@ -2308,6 +2448,359 @@ class AdminLeaderFinanceController
   }
 
   // =========================================================================
+  // AUDIT LOG READ MODEL (tasks.md §7.1–7.2, contract §11.1)
+  // =========================================================================
+
+  /**
+   * Build the WHERE predicate shared by the audit counts and the audit page.
+   *
+   * A leader scope arrives locked to the session zone, so the Global
+   * (`zone IS NULL`) rows are unreachable even without a body filter. Filters
+   * are appended in a fixed order and bound by name, never interpolated.
+   *
+   * @param array<string,mixed> $scope   resolved audit scope
+   * @param array<string,mixed> $filters validated filters
+   * @param array<string,mixed> $params  collected bindings
+   */
+  private function buildAuditLogWhere(array $scope, array $filters, array &$params)
+  {
+    $clauses = [];
+
+    // 1. the zone scope: a leader can only ever match the locked session zone
+    $zone = $this->trimOrNull($scope['zone'] ?? null);
+
+    if (($scope['zoneLocked'] ?? false) === true) {
+      if ($zone === null) {
+        $clauses[] = '1 = 0';
+      } else {
+        $clauses[] = 'fal.zone = :auditZone';
+        $params['auditZone'] = $zone;
+      }
+    } elseif ($zone === self::FILTER_GLOBAL) {
+      $clauses[] = 'fal.zone IS NULL';
+    } elseif ($zone !== null && $zone !== self::FILTER_ALL) {
+      $clauses[] = 'fal.zone = :auditZone';
+      $params['auditZone'] = $zone;
+    }
+
+    // 2. enum filters run in SQL so pagination totals are already narrowed
+    if (($filters['entityType'] ?? self::FILTER_ALL) !== self::FILTER_ALL) {
+      $clauses[] = 'fal.entity_type = :auditEntityType';
+      $params['auditEntityType'] = $filters['entityType'];
+    }
+
+    if (($filters['actionType'] ?? self::FILTER_ALL) !== self::FILTER_ALL) {
+      $clauses[] = 'fal.action_type = :auditActionType';
+      $params['auditActionType'] = $filters['actionType'];
+    }
+
+    // 3. the date range is inclusive on the WIB date and stays index-friendly
+    $bounds = $this->resolveAuditDateBounds(
+      $filters['startDate'] ?? self::FILTER_ALL,
+      $filters['endDate'] ?? self::FILTER_ALL
+    );
+
+    if ($bounds['start'] !== null) {
+      $clauses[] = 'fal.created_at >= :auditStart';
+      $params['auditStart'] = $bounds['start'];
+    }
+
+    if ($bounds['end'] !== null) {
+      $clauses[] = 'fal.created_at < :auditEnd';
+      $params['auditEnd'] = $bounds['end'];
+    }
+
+    // 4. the search is literal and case-insensitive across the documented columns
+    $search = (string) ($filters['search'] ?? '');
+
+    if ($search !== '') {
+      $needle = mb_strtolower($search, 'UTF-8');
+      $searchClauses = [
+        "LOWER(actor.nama_lengkap) LIKE :auditSearch ESCAPE '\\\\'",
+        "LOWER(fal.reference_no) LIKE :auditSearch ESCAPE '\\\\'",
+        "CAST(fal.entity_id AS CHAR) LIKE :auditSearch ESCAPE '\\\\'",
+      ];
+      $params['auditSearch'] = $this->buildLikePattern($needle);
+
+      // 4a. an Indonesian entity label is a PHP map, so matching types are bound
+      $entityMatches = $this->resolveAuditEntityTypeMatches($needle);
+
+      if ($entityMatches !== []) {
+        $placeholders = [];
+
+        foreach ($entityMatches as $index => $entityType) {
+          $name = 'auditSearchEntity' . $index;
+          $placeholders[] = ':' . $name;
+          $params[$name] = $entityType;
+        }
+
+        $searchClauses[] = 'fal.entity_type IN (' . implode(', ', $placeholders) . ')';
+      }
+
+      $clauses[] = '(' . implode(' OR ', $searchClauses) . ')';
+    }
+
+    return $clauses === [] ? '1 = 1' : implode(' AND ', $clauses);
+  }
+
+  /**
+   * Entity types whose §6.2 label (or raw value) contains the search needle.
+   *
+   * @param string $needle already lowercased search text
+   * @return array<int,string>
+   */
+  private function resolveAuditEntityTypeMatches($needle)
+  {
+    $matches = [];
+
+    foreach (self::AUDIT_ENTITY_LABELS as $entityType => $label) {
+      $haystack = mb_strtolower($label . ' ' . $entityType, 'UTF-8');
+
+      if (mb_strpos($haystack, $needle) !== false) {
+        $matches[] = $entityType;
+      }
+    }
+
+    return $matches;
+  }
+
+  /**
+   * Turn the inclusive WIB date filters into a half-open datetime range.
+   *
+   * @param string $startDate `all` or `YYYY-MM-DD`
+   * @param string $endDate   `all` or `YYYY-MM-DD`
+   * @return array{start:string|null,end:string|null}
+   */
+  private function resolveAuditDateBounds($startDate, $endDate)
+  {
+    $wib = new DateTimeZone(self::WIB_TIMEZONE);
+    $start = $startDate === self::FILTER_ALL ? null : $startDate . ' 00:00:00';
+    $end = null;
+
+    if ($endDate !== self::FILTER_ALL) {
+      $end = (new DateTimeImmutable($endDate . ' 00:00:00', $wib))
+        ->modify('+1 day')
+        ->format('Y-m-d H:i:s');
+    }
+
+    return ['start' => $start, 'end' => $end];
+  }
+
+  /**
+   * Count the filtered audit set (contract §11.1, §0.E rule 11).
+   *
+   * @param array<string,mixed> $scope   resolved audit scope
+   * @param array<string,mixed> $filters validated filters
+   * @return array{totalActivities:int,todayActivities:int,changeActivities:int,entityTypeCount:int}
+   */
+  private function fetchAuditLogSummary(array $scope, array $filters)
+  {
+    $params = [];
+    $where = $this->buildAuditLogWhere($scope, $filters, $params);
+    $changePlaceholders = [];
+
+    foreach (self::AUDIT_CHANGE_ACTIONS as $index => $actionType) {
+      $name = 'auditChange' . $index;
+      $changePlaceholders[] = ':' . $name;
+      $params[$name] = $actionType;
+    }
+
+    $changeList = implode(', ', $changePlaceholders);
+
+    $sql = "
+      SELECT
+        COUNT(*) AS total_activities,
+        COALESCE(SUM(CASE WHEN DATE(fal.created_at) = CURDATE() THEN 1 ELSE 0 END), 0) AS today_activities,
+        COALESCE(SUM(CASE WHEN fal.action_type IN ({$changeList}) THEN 1 ELSE 0 END), 0) AS change_activities,
+        COUNT(DISTINCT fal.entity_type) AS entity_type_count
+      FROM finance_audit_logs fal
+      LEFT JOIN users actor ON actor.id = fal.actor_id
+      WHERE {$where}
+    ";
+
+    $row = $this->fetchOneRow($sql, $params);
+    $row = $row === null ? [] : $row;
+
+    return [
+      'totalActivities' => (int) ($row['total_activities'] ?? 0),
+      'todayActivities' => (int) ($row['today_activities'] ?? 0),
+      'changeActivities' => (int) ($row['change_activities'] ?? 0),
+      'entityTypeCount' => (int) ($row['entity_type_count'] ?? 0),
+    ];
+  }
+
+  /**
+   * Fetch one audit page, newest first, already scoped before `LIMIT`.
+   *
+   * @param array<string,mixed> $scope   resolved audit scope
+   * @param array<string,mixed> $filters validated filters
+   * @param int                 $limit   page size
+   * @param int                 $offset  zero-based row offset
+   * @return array<int,array<string,mixed>>
+   */
+  private function fetchAuditLogPage(array $scope, array $filters, $limit, $offset)
+  {
+    $params = [];
+    $where = $this->buildAuditLogWhere($scope, $filters, $params);
+    $params['rowLimit'] = (int) $limit;
+    $params['rowOffset'] = (int) $offset;
+
+    $sql = "
+      SELECT
+        fal.id,
+        fal.actor_id,
+        fal.actor_role,
+        fal.action_type,
+        fal.entity_type,
+        fal.entity_id,
+        fal.reference_no,
+        fal.zone,
+        fal.before_values,
+        fal.after_values,
+        fal.note,
+        fal.created_at,
+        actor.nama_lengkap AS actor_name
+      FROM finance_audit_logs fal
+      LEFT JOIN users actor ON actor.id = fal.actor_id
+      WHERE {$where}
+      ORDER BY fal.created_at DESC, fal.id DESC
+      LIMIT :rowLimit OFFSET :rowOffset
+    ";
+
+    $items = [];
+
+    // 1. normalize before responding so raw JSON strings never leak
+    foreach ($this->fetchAllRows($sql, $params) as $row) {
+      $items[] = $this->normalizeAuditLogRow($row);
+    }
+
+    return $items;
+  }
+
+  /**
+   * Map one `finance_audit_logs` row to the contract §7.5 shape.
+   *
+   * @param array<string,mixed> $row joined audit row
+   * @return array<string,mixed>
+   */
+  private function normalizeAuditLogRow(array $row)
+  {
+    $actionType = (string) $row['action_type'];
+    $entityType = (string) $row['entity_type'];
+    $before = $this->decodeAuditSnapshot($row['before_values'] ?? null);
+    $after = $this->decodeAuditSnapshot($row['after_values'] ?? null);
+    $zone = $this->normalizeAuditZone($row['zone'] ?? null);
+    $occurredAt = $this->formatWibTimestamp($row['created_at'] ?? null);
+
+    return [
+      'id' => (int) $row['id'],
+      'occurredAt' => $occurredAt,
+      'date' => $occurredAt === null ? null : substr($occurredAt, 0, 10),
+      'actor' => [
+        'userId' => (int) $row['actor_id'],
+        'fullName' => $this->nullIfBlank($row['actor_name'] ?? null),
+        'role' => (string) $row['actor_role'],
+      ],
+      'actionType' => $actionType,
+      'actionLabel' => self::AUDIT_ACTION_LABELS[$actionType] ?? $actionType,
+      'entityType' => $entityType,
+      'entityLabel' => self::AUDIT_ENTITY_LABELS[$entityType] ?? $entityType,
+      'entityId' => (int) $row['entity_id'],
+      'referenceNo' => $this->nullIfBlank($row['reference_no'] ?? null),
+      'zone' => $zone,
+      'zoneLabel' => $zone === null
+        ? self::AUDIT_ZONE_LABEL_GLOBAL
+        : self::AUDIT_ZONE_LABEL_PREFIX . $zone,
+      'beforeValues' => $before,
+      'afterValues' => $after,
+      'changedKeys' => $this->deriveChangedKeys($entityType, $before, $after),
+      'note' => $this->nullIfBlank($row['note'] ?? null),
+    ];
+  }
+
+  /**
+   * Decode one stored snapshot into an object-like array, `null` when absent.
+   *
+   * @param mixed $raw `before_values` / `after_values` column value
+   * @return array<string,mixed>|null
+   */
+  private function decodeAuditSnapshot($raw)
+  {
+    if ($raw === null || $raw === '') {
+      return null;
+    }
+
+    $decoded = json_decode((string) $raw, true);
+
+    return is_array($decoded) ? $decoded : null;
+  }
+
+  /**
+   * Derive `changedKeys` from the two snapshots (decision D14).
+   *
+   * Keys are compared in the §14.3 canonical order for the entity with a loose
+   * comparison, so `150000` and `"150000"` are the same money value. A create
+   * row has no before snapshot, so nothing is reported as changed.
+   *
+   * @param string                   $entityType contract §6.2 value
+   * @param array<string,mixed>|null $before     decoded before snapshot
+   * @param array<string,mixed>|null $after      decoded after snapshot
+   * @return array<int,string>
+   */
+  private function deriveChangedKeys($entityType, $before, $after)
+  {
+    if (!is_array($before) || !is_array($after)) {
+      return [];
+    }
+
+    $keys = self::AUDIT_SNAPSHOT_KEYS[$entityType] ?? array_keys($after);
+    $changed = [];
+
+    foreach ($keys as $key) {
+      if (!array_key_exists($key, $after)) {
+        continue;
+      }
+
+      if (!array_key_exists($key, $before) || $before[$key] != $after[$key]) {
+        $changed[] = $key;
+      }
+    }
+
+    return $changed;
+  }
+
+  /**
+   * Audit `filterOptions.zones`: `global` + A–F for an admin, one zone for a leader.
+   *
+   * @param array<string,mixed> $scope resolved audit scope
+   * @return array<int,string>
+   */
+  private function buildAuditZoneOptions(array $scope)
+  {
+    $zone = $this->trimOrNull($scope['zone'] ?? null);
+
+    // 1. a locked scope can only offer its own zone
+    if (($scope['zoneLocked'] ?? false) === true && $zone !== null) {
+      return [$zone];
+    }
+
+    return array_merge([self::FILTER_GLOBAL], self::ZONES);
+  }
+
+  /**
+   * Strip the `all` sentinel from one contract enum list for `filterOptions`.
+   *
+   * @param array<int,string> $values enum list with `all` first
+   * @return array<int,string>
+   */
+  private function buildAuditEnumOptions(array $values)
+  {
+    return array_values(array_filter($values, static function ($value) {
+      return $value !== self::FILTER_ALL;
+    }));
+  }
+
+  // =========================================================================
   // MUTATION TARGET LOCKS (tasks.md §2.4, contract §10)
   // =========================================================================
 
@@ -3118,6 +3611,11 @@ class AdminLeaderFinanceController
     // 3. a leader batch would come from the session only, never from the body
     $batch = $this->trimOrNull($_SESSION['batch'] ?? ($authUser['batch'] ?? null));
     $batch = $batch === null ? self::FILTER_ALL : $batch;
+
+    // 4. the audit filter still validates the body `zone`, but the scope stays locked
+    if ($zoneMode === self::SCOPE_ZONE_AUDIT) {
+      $this->validateAuditZoneForRole(self::ROLE_LEADER, $zone, $data, $errors);
+    }
 
     return [
       'zone' => $zone,

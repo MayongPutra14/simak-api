@@ -62,7 +62,7 @@
 | 4 — Admin-only Holy Land payment report | 4.1–4.3 | **Complete 2026-12-12.** 4.1 aggregates, 4.2 transaction/obligation blocks, and 4.3 no-double-count/reconciliation proof |
 | 5 — Shared pilgrim payment and obligation mutations | 5.1–5.5 | **Complete 2026-12-13.** 5.1 `recordJamaahPayment()` IDR path, 5.2 SAR/FX path, 5.3 `updateJamaahPayment()`, 5.4 verify/reject, and 5.5 `overrideObligationStatus()` |
 | 6 — Shared organization cash mutations | 6.1–6.3 | **Complete 2026-12-13.** 6.1 `recordOrganizationTransaction()`, 6.2 `updateOrganizationTransaction()`, and 6.3 `voidOrganizationTransaction()` |
-| 7 — Shared audit log read endpoint | 7.1–7.3 | Not started |
+| 7 — Shared audit log read endpoint | 7.1–7.3 | **In progress 2026-12-13.** 7.1–7.2 `getFinanceAuditLogs()` shipped; 7.3 matrix pending |
 | 8 — Entrypoint wiring | 8.1–8.3 | Not started |
 | 9 — HTTP smoke tests and checksum verification | 9.1–9.7 | Not started |
 | 10 — Handoff documentation | 10.1–10.2 | Not started |
@@ -1635,4 +1635,49 @@ The response carries `capabilities`, `scope`, `transaction` (§10.1 keys), `obli
 ### Open items
 
 1. Phase 7 — the shared audit log read endpoint.
+2. Phase 8 remains the first entrypoint change and stays additions-only.
+
+---
+
+## Phase 7.1–7.2 — `getFinanceAuditLogs()`
+
+**Date:** 2026-12-13
+**Runtime:** PHP `8.2.12` (CLI), MariaDB `10.4.32-MariaDB`; throwaway `simak_probe_p71` built from `database/schema.sql`, dropped after the probe; `simak_db` read for `CHECKSUM TABLE` only.
+**Scope:** `controllers/AdminLeaderFinanceController.php` only. No schema change, no entrypoint change, no change to `controllers/ExchangeRateService.php`, `controllers/JamaahFinanceController.php`, or any frozen controller. The 7.3 verification matrix was not run.
+
+### What changed
+
+- `getFinanceAuditLogs($data)` resolves the caller with `getFinanceContext($this->withoutBatchFilter($data), $errors, self::SCOPE_ZONE_AUDIT)`, so `batch` is not an audit filter and the `zone` value is validated by the one role-aware helper (`all` / `global` / A–F for an admin; `all` or the session zone for a leader).
+- `buildScope()` now also runs `validateAuditZoneForRole(ROLE_LEADER, $zone, …)` in `SCOPE_ZONE_AUDIT` mode, so a leader body `zone: "global"` (or any foreign zone) answers `400` `zone harus 'all' atau zona Anda sendiri.` while `scope.zone` stays locked to the session zone. The standard scope path is byte-identical.
+- `buildAuditLogWhere()` owns the SQL predicate: a leader is always `fal.zone = :auditZone`, an admin may narrow to `global` (`fal.zone IS NULL`) or one zone, and the enum filters, the half-open WIB date range (`>= start 00:00`, `< end+1 day`) and the literal search all run before `LIMIT`. Search compares `LOWER()` actor name / `reference_no` / `CAST(entity_id AS CHAR)` plus the §6.2 entity types whose Indonesian label matches, with `ESCAPE '\'` so `%`, `_`, and `\` stay literal.
+- `fetchAuditLogSummary()` counts the filtered set (`totalActivities`, `todayActivities` via `CURDATE()` under the WIB session, `changeActivities` over `update|correct|verify|reject|manual_override`, `entityTypeCount` as `COUNT(DISTINCT)`), and `fetchAuditLogPage()` returns `created_at DESC, id DESC` rows through `normalizeAuditLogRow()`.
+- Row shaping matches contract §7.5 exactly: ISO `+07:00` `occurredAt`, WIB `date`, `actor {userId, fullName, role}`, §6.1/§6.2 label maps, `zone` `null` for Global, `zoneLabel` `Global` / `Zona X`, decoded `beforeValues`/`afterValues`, `changedKeys` derived per D14 in §14.3 canonical key order (`[]` on create), and `note`. `filterOptions` is server-scoped: `global` + A–F for an admin, one zone for a leader, with the four entity and nine action enums.
+
+### Verification
+
+| Check | Result |
+| ----- | ------ |
+| `php -l controllers/AdminLeaderFinanceController.php` | `No syntax errors detected` |
+| CLI assertion matrix (`simak_probe_p71`) | `52 passed, 0 failed` |
+| Admin visibility | `8/8` rows: zones `A`, `B`, `F` and three Global (`zone: null`, `zoneLabel: "Global"`) |
+| Leader visibility | `2` rows, both `zone: "F"`, zero Global, `filterOptions.zones: ["F"]`; `zone: "all"` accepted, `zone: "global"` / `"B"` → `400` leader copy |
+| Shape | §7.5 key order, `actor` resolved through `users`, `+07:00` / `YYYY-MM-DD`, labels `Pembatalan Transaksi` / `Kas Organisasi` / `Kewajiban Jamaah` |
+| `changedKeys` (D14) | `[]` on create, `["amount"]` on an item update, `["amount","description","status"]` on a correction, `["status","statusNote"]` on an override |
+| Summary | `totalActivities 8`, `todayActivities 3`, `changeActivities 5`, `entityTypeCount 4` |
+| Filters | `entityType` 3, `actionType` 1, actor search 6, entity-label search 3, reference search 2, `entity_id` 1, today range 3, yesterday range 5 |
+| Literal search | `%` → 0 and `Ahmad_Fauzi` → 0, so neither wildcard is honoured |
+| Pagination | `page 2 / perPage 5` → 3 rows, `totalPages 2`; page past end → `items: []`; empty filter → `totalPages 0` |
+| D15 matrix (10 cases) | one `errors` key, verbatim §13 copy; an invalid `zone` outranks an invalid `entityType` |
+| Read-only | audit row count unchanged (`8`), no stored value rewritten |
+| 11 baseline checksums in `simak_db` | all 11 match the 0.1 baseline; `finance_audit_logs` still `0` rows |
+| Scratch hygiene | `simak_probe_p71` dropped, probe scripts deleted, `SHOW DATABASES LIKE 'simak%'` → only `simak_db` |
+
+### State after this batch
+
+- `getFinanceAuditLogs()` is complete and not mounted yet, so over HTTP it still falls through to the legacy `404` until Phase 8.
+- The 7.3 visibility/summary/`beforeValues` matrix is the only Phase 7 work left.
+
+### Open items
+
+1. Phase 7.3 — the audit verification matrix (counts per filter, WIB `todayActivities`, `beforeValues: null` only on create).
 2. Phase 8 remains the first entrypoint change and stays additions-only.
