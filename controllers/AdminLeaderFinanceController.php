@@ -8663,6 +8663,146 @@ class AdminLeaderFinanceController
   }
 
   /**
+   * Cancel one organization cash row without deleting it.
+   *
+   * The row and every audit row stay in place; `status = 'void'` removes the
+   * money from income, expense, balance, and zone summaries while reads emit
+   * `cancelled` and keep the line in history (contract §10.8, §14.5).
+   *
+   * @param array<string,mixed> $data request payload
+   */
+  public function voidOrganizationTransaction($data)
+  {
+    // 0. a missing body must behave like an empty one, never a type error
+    $data = is_array($data) ? $data : [];
+
+    // 1. resolve the caller from the session; a body `zone` never reaches the scope
+    $errors = [];
+    $context = $this->getFinanceContext([], $errors);
+    $scope = $context['scope'];
+
+    // 2. the target must exist; an already void row is a D4 no-op, not an error
+    $transactionId = $this->validateTransactionId($data, $errors);
+    $this->assertOrganizationTransactionExists($transactionId, $errors);
+
+    // 3. the cancellation reason is required and lives on the audit row only
+    $note = $this->validateNote($data, true, $errors);
+    $this->assertValidInput($errors);
+
+    try {
+      // 4. one transaction owns the status change and its single audit row
+      $this->beginMutation();
+
+      // 5. lock the row before reading its before snapshot
+      $locked = $this->lockOrganizationTransaction($transactionId);
+
+      if ($locked === null) {
+        // the row disappeared between the existence check and the lock
+        $this->rollbackMutation();
+        $this->collectError($errors, 'transactionId', self::MSG_TRANSACTION_NOT_FOUND, self::VALIDATION_STAGE_TARGET);
+        $this->assertValidInput($errors);
+      }
+
+      // 6. a leader may only void a row inside the session zone
+      if (
+        ($scope['zoneLocked'] ?? false) === true
+        && $this->trimOrNull($locked['zone']) !== $this->trimOrNull($scope['zone'] ?? null)
+      ) {
+        // respond() refuses to emit with an open transaction, so close it first
+        $this->rollbackMutation();
+        $this->requireLeaderZoneMatch($scope, $locked['zone']);
+      }
+
+      // 7. D4 idempotency: an already void row is never written twice
+      if ($locked['status'] === self::ORGANIZATION_STATUS_VOID) {
+        $auditId = $this->findExistingAuditId(
+          self::AUDIT_ENTITY_ORGANIZATION,
+          (int) $transactionId,
+          self::AUDIT_ACTION_VOID
+        );
+
+        $transactionRow = $this->fetchOrganizationTransactionRow($transactionId);
+
+        if ($transactionRow === null) {
+          throw new RuntimeException('voidOrganizationTransaction(): voided transaction could not be read back');
+        }
+
+        // 7a. a first-ever no-op on legacy data seeds one audit row (D4)
+        if ($auditId === null) {
+          $snapshot = $this->buildOrganizationSnapshot($transactionRow);
+
+          $auditId = $this->insertFinanceAuditLog(
+            $context,
+            self::AUDIT_ACTION_VOID,
+            self::AUDIT_ENTITY_ORGANIZATION,
+            (int) $transactionId,
+            $this->resolveAuditReferenceNo(self::AUDIT_ENTITY_ORGANIZATION, $transactionRow),
+            $this->nullIfBlank($transactionRow['zone']),
+            $snapshot,
+            $snapshot,
+            $note
+          );
+        }
+
+        $this->commitMutation();
+
+        $this->respond(200, 'success', 'Transaksi keuangan organisasi berhasil dibatalkan.', [
+          'capabilities' => $context['capabilities'],
+          'scope' => $scope,
+          'transaction' => $this->normalizeOrganizationRow($transactionRow),
+          'auditId' => $auditId,
+        ]);
+      }
+
+      // 8. the before snapshot carries the previous canonical status (posted / corrected)
+      $before = $this->buildOrganizationSnapshot($locked);
+
+      // 9. only the status changes; the row and its audit history are never deleted
+      $update = $this->conn->prepare(
+        'UPDATE organization_transactions
+          SET status = :status
+          WHERE id = :transaction_id'
+      );
+      $update->bindValue(':status', self::ORGANIZATION_STATUS_VOID, PDO::PARAM_STR);
+      $update->bindValue(':transaction_id', (int) $transactionId, PDO::PARAM_INT);
+      $update->execute();
+
+      // 10. read the voided row back so the payload and the snapshot agree
+      $transactionRow = $this->fetchOrganizationTransactionRow($transactionId);
+
+      if ($transactionRow === null) {
+        throw new RuntimeException('voidOrganizationTransaction(): voided transaction could not be read back');
+      }
+
+      // 11. one void audit row: row zone, original ORG reference, canonical cancelled
+      $auditId = $this->insertFinanceAuditLog(
+        $context,
+        self::AUDIT_ACTION_VOID,
+        self::AUDIT_ENTITY_ORGANIZATION,
+        (int) $transactionId,
+        $this->resolveAuditReferenceNo(self::AUDIT_ENTITY_ORGANIZATION, $transactionRow),
+        $this->nullIfBlank($transactionRow['zone']),
+        $before,
+        $this->buildOrganizationSnapshot($transactionRow),
+        $note
+      );
+
+      // 12. the cancellation only exists once the audit row commits too
+      $this->commitMutation();
+
+      $this->respond(200, 'success', 'Transaksi keuangan organisasi berhasil dibatalkan.', [
+        'capabilities' => $context['capabilities'],
+        'scope' => $scope,
+        'transaction' => $this->normalizeOrganizationRow($transactionRow),
+        'auditId' => $auditId,
+      ]);
+    } catch (Throwable $e) {
+      $this->rollbackMutation();
+      $this->respondServerError('Failed to void the organization transaction', $e);
+    }
+  }
+
+  /**
    * Read one organization row back with its recorder and jamaah joined.
    *
    * The payload and the audit snapshot must read the same projection, so both

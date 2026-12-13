@@ -61,7 +61,7 @@
 | 3 — Admin-only payment item endpoints | 3.1–3.5 | **Complete 2026-12-12.** 3.1 `getPaymentItems()`, 3.2 `createPaymentItem()`, 3.3 `updatePaymentItem()`, 3.4 `setPaymentItemActive()`, and the 3.5 admin/leader CLI matrix |
 | 4 — Admin-only Holy Land payment report | 4.1–4.3 | **Complete 2026-12-12.** 4.1 aggregates, 4.2 transaction/obligation blocks, and 4.3 no-double-count/reconciliation proof |
 | 5 — Shared pilgrim payment and obligation mutations | 5.1–5.5 | **Complete 2026-12-13.** 5.1 `recordJamaahPayment()` IDR path, 5.2 SAR/FX path, 5.3 `updateJamaahPayment()`, 5.4 verify/reject, and 5.5 `overrideObligationStatus()` |
-| 6 — Shared organization cash mutations | 6.1–6.3 | **In progress 2026-12-13.** 6.1 `recordOrganizationTransaction()` and 6.2 `updateOrganizationTransaction()` complete; 6.3 pending |
+| 6 — Shared organization cash mutations | 6.1–6.3 | **Complete 2026-12-13.** 6.1 `recordOrganizationTransaction()`, 6.2 `updateOrganizationTransaction()`, and 6.3 `voidOrganizationTransaction()` |
 | 7 — Shared audit log read endpoint | 7.1–7.3 | Not started |
 | 8 — Entrypoint wiring | 8.1–8.3 | Not started |
 | 9 — HTTP smoke tests and checksum verification | 9.1–9.7 | Not started |
@@ -1588,4 +1588,51 @@ The response carries `capabilities`, `scope`, `transaction` (§10.1 keys), `obli
 ### Open items
 
 1. Phase 6.3 — `void_organization_transaction` (idempotent `void`, zero deletion).
+2. Phase 8 remains the first entrypoint change and stays additions-only.
+
+---
+
+## Phase 6.3 — `voidOrganizationTransaction()`
+
+**Date:** 2026-12-13
+**Runtime:** PHP `8.2.12` (CLI), MariaDB `10.4.32-MariaDB`; throwaway `simak_probe_p63` built from `database/schema.sql`, dropped after the probe; `simak_db` read for `CHECKSUM TABLE` only.
+**Scope:** `controllers/AdminLeaderFinanceController.php` only. No schema change, no entrypoint change, no change to `controllers/ExchangeRateService.php`, `controllers/JamaahFinanceController.php`, or any frozen controller.
+
+### What changed
+
+- `voidOrganizationTransaction($data)` resolves the caller with `getFinanceContext([], $errors)`, validates `transactionId` (existence → `Transaksi tidak ditemukan.`) and the forced `note` in D15 order, then locks the row through `lockOrganizationTransaction()` inside `beginMutation()`.
+- A Leader may only void a row in the session zone (`401` `Anda tidak memiliki akses ke data di luar zona Anda.` after the lock, before any write); a voided row is not an error target, so the `void` immutability guard of 6.2 is deliberately not reused.
+- The write is `UPDATE organization_transactions SET status = 'void'` only: `reference_no`, `recorded_by`, and every money/description column stay untouched and nothing is ever deleted.
+- One `void` / `organization_transaction` audit row commits with it: original `ORG-` reference, row zone, `before_values` with the previous canonical status (auto-detected `corrected` when a `correct` trail exists, otherwise `posted`), `after_values` with `status: "cancelled"`, and the request `note`.
+- D4 idempotency: an already `void` row writes nothing and returns the latest existing `void` audit id through `findExistingAuditId()`; a legacy `void` row without any `void` audit row seeds exactly one (`before` = `after` = the canonical snapshot), so `auditId` is never fabricated.
+
+### Verification
+
+| Check | Result |
+| ----- | ------ |
+| `php -l controllers/AdminLeaderFinanceController.php` | `No syntax errors detected` |
+| CLI assertion matrix (`simak_probe_p63`) | `47 passed, 0 failed` |
+| Admin void | `200`, `status: "cancelled"`, `direction: "in"`, `ORG-20261207-0031`, `relatedJamaah` kept, row stored `void` with `amount_idr` intact |
+| Leader own-zone void | `200`, body `zone: "B"` ignored, row and audit zone stay `F`, `scope.zoneLocked: true` |
+| Leader cross-zone | `401` `Anda tidak memiliki akses ke data di luar zona Anda.`, target still `posted`, zero audit rows |
+| Repeat void | `200`, same `auditId`, exactly one `void` audit row, original note preserved |
+| Legacy `void` row | one seeded audit row (`before`/`after` both `cancelled`), repeat reuses that id |
+| Corrected row void | `beforeValues.status` `corrected` → `afterValues.status` `cancelled`, the `correct` row survives |
+| Audit integrity | §14.3 key order, `ORG-` reference, row zone, actor snapshot, `occurredAt` `+07:00`, note verbatim |
+| Zero deletion | `organization_transactions` 5 → 5 rows, audit log append-only (`+4`), corrected/voided money columns unchanged |
+| Totals | `get_organization_finance` income `111000` / expense `0`; `get_zone_finance_summary` same (`zone A` `111000`, `zone B` `0`, `zone F` `0`); `get_finance_overview` same |
+| History | all 5 rows still listed, 4 emit `cancelled`, ledger keeps the voided lines |
+| D15 matrix (5 cases) | one `errors` key, verbatim §13 copy, no row and no audit row written |
+| Protected tables in throwaway DB | 10 non-target checksums byte-identical; `organization_transactions` changed only by the voids |
+| 11 baseline checksums in `simak_db` | all 11 match the 0.1 baseline; `finance_audit_logs` still `0` rows |
+| Scratch hygiene | `simak_probe_p63` dropped, probe scripts deleted, `SHOW DATABASES LIKE 'simak%'` → only `simak_db` |
+
+### State after this batch
+
+- Phase 6 is complete: all three organization mutations exist in the controller and none is mounted yet, so over HTTP they still fall through to the legacy `404` until Phase 8.
+- `normalizeOrganizationRow()` is the single D5 status authority for every organization read path.
+
+### Open items
+
+1. Phase 7 — the shared audit log read endpoint.
 2. Phase 8 remains the first entrypoint change and stays additions-only.

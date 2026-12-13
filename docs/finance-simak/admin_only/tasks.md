@@ -508,10 +508,12 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 - **Output:** contract §10.7 payload; later reads emit `corrected` and the row still counts toward the balance.
 
 ### 6.3 `void_organization_transaction`
-- [ ] Require `transactionId` and `note`; set `status = 'void'`; keep the row and its audit history.
-- [ ] Make the action idempotent per D4 (already `void` → `200`, no duplicate audit row).
-- [ ] Write one `void` audit row with `beforeValues.status` as the previous canonical status and `afterValues.status = "cancelled"`; prove voided rows leave income, expense, balance, and zone summaries.
+- [x] Require `transactionId` and `note`; set `status = 'void'`; keep the row and its audit history.
+- [x] Make the action idempotent per D4 (already `void` → `200`, no duplicate audit row).
+- [x] Write one `void` audit row with `beforeValues.status` as the previous canonical status and `afterValues.status = "cancelled"`; prove voided rows leave income, expense, balance, and zone summaries.
 - **Output:** contract §10.8 payload with a zero-deletion proof.
+
+> Batch note (2026-12-13): Phase 6 complete. `voidOrganizationTransaction()` moves `posted` (or `corrected`) to `void` with one `void` audit row, never deletes a row or an audit row, and answers `200` + the existing `void` audit id on a repeat void (D4), seeding exactly one row for a legacy `void` row that has no prior audit. `beforeValues.status` is the previous canonical status — `corrected` when the row had a `correct` trail — and `afterValues.status` is `cancelled`; the row keeps `reference_no`, `recorded_by`, and every money column. Voided rows disappear from `get_organization_finance` / `get_zone_finance_summary` / `get_finance_overview` totals yet stay in the list and ledger as `cancelled`. 47 CLI assertions passed against a throwaway `simak_probe_p63`, all 11 protected checksums match the 0.1 baseline, and `finance_audit_logs` is still empty in `simak_db`. Evidence in `implementation-log.md`.
 
 ---
 
