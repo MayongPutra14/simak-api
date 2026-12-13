@@ -65,7 +65,7 @@
 | 7 — Shared audit log read endpoint | 7.1–7.3 | **Complete 2026-12-13.** 7.1–7.2 `getFinanceAuditLogs()` shipped; 7.3 verification matrix passed (`31 passed, 0 failed`) |
 | 8 — Entrypoint wiring | 8.1–8.3 | **Complete 2026-12-13.** Fourteen cases mounted on both entrypoints, additions only |
 | 9 — HTTP smoke tests and checksum verification | 9.1–9.7 | **Complete 2026-12-13.** Static checks, admin and leader HTTP matrices, rollback proofs, edge cases, checksums, and workspace hygiene all passed |
-| 10 — Handoff documentation | 10.1–10.2 | Not started |
+| 10 — Handoff documentation | 10.1–10.2 | **In progress 2026-12-13.** 10.1 distillation input, SQL change list, and §15 checklist complete; 10.2 pending |
 
 ---
 
@@ -1892,3 +1892,98 @@ Real admin session (`users.id = 1`) via a PHP session file; every request was `P
 ### State after this batch
 
 - **Phase 9 is closed.** Phase 10 (handoff documentation) is next and was not started.
+
+
+---
+
+## Phase 10.1 — Distillation input audit, SQL change list, and contract §15 acceptance
+
+**Date:** 2026-12-13
+**Runtime:** not applicable (documents only). No `.php`/`.sql` edit, no HTTP/DB probe, no frontend command.
+**Scope:** `docs/finance-simak/admin_only/implementation-log.md` and `tasks.md` only. `frontend-api-reference.md` is not created yet (10.2).
+
+### Distillation input audit (14 actions)
+
+Read against contract §1–§16 and the recorded phase evidence. Shared on every `200`: `capabilities` (§3) and `scope` (§3.1); shared on every `400`: `{status:"failed", message:"Parameter permintaan tidak valid.", errors:{<one key>: <§13 copy>}}`. Exact per-key error copy is contract §13, re-verified by 22 HTTP cases in 9.2 and the leader cases in 9.3.
+
+| Action | Mount | Request fields (default / rule) | `400` keys |
+| ------ | ----- | ------------------------------ | ---------- |
+| `get_payment_items` | admin + leader (`401`) | `search ""` (≤100, literal) · `category "all"` · `status "all"` · `page 1` · `perPage 8` (5–50) | `search`, `category`, `status`, `page`, `perPage` |
+| `create_payment_item` | admin + leader (`401`) | `name` (req, 1–150) · `description` (opt, ≤255) · `category` (req) · `amount` (req, int ≥1) | `name`, `description`, `category`, `amount` |
+| `update_payment_item` | admin + leader (`401`) | `itemId` (req, exists) · `name` · `description` · `category` · `amount` | `itemId`, `itemId` (not found), `name`, `description`, `category`, `amount` |
+| `set_payment_item_active` | admin + leader (`401`) | `itemId` (req) · `isActive` (req, bool) · `note` (opt, ≤255) | `itemId`, `itemId` (not found), `isActive`, `note` |
+| `get_holy_land_payment_report` | admin + leader (`401`) | `searchJamaah ""` · `searchItem ""` · `zone "all"` · `status "all"` · `startDate "all"` · `endDate "all"` · `page 1` · `perPage 8` · `obligationPage 1` · `obligationPerPage 10` | `searchJamaah`, `searchItem`, `zone`, `status`, `startDate`, `endDate`, `startDate` (range), `page`, `perPage`, `obligationPage`, `obligationPerPage` |
+| `record_jamaah_payment` | admin + leader | `obligationId` (req) · `currency` (req, IDR/SAR) · `amount` (IDR, ≤ remaining) · `originalAmount` (SAR) · `paidAt` (req) · `method` · `notes` · `note` | `obligationId`, `obligationId` (not found), `currency`, `amount`, `amount` (overpayment), `amount` (SAR), `originalAmount`, `exchangeRate`, `paidAt`, `method`, `notes`, `note` |
+| `update_jamaah_payment` | admin + leader | `transactionId` (req) · `amount` · `currency` (stored) · `originalAmount` · `paidAt` (stored) · `method` · `notes` · `note` (req) | `transactionId`, `transactionId` (not found / rejected), `currency`, `amount`, `originalAmount`, `exchangeRate`, `paidAt`, `method`, `notes`, `note` |
+| `verify_jamaah_payment` | admin + leader | `transactionId` (req) · `note` (opt) | `transactionId`, `transactionId` (not found / rejected verify), `note` |
+| `reject_jamaah_payment` | admin + leader | `transactionId` (req) · `note` (req) | `transactionId`, `transactionId` (not found), `note` |
+| `override_obligation_status` | admin + leader | `obligationId` (req) · `status` (req, paid/partial/unpaid) · `statusNote` (req, 1–255) | `obligationId`, `obligationId` (not found), `status`, `statusNote` |
+| `record_organization_transaction` | admin + leader | `zone` (admin req, leader ignored) · `type` (req) · `amount` (req) · `description` (req) · `party` · `relatedUserId` · `occurredAt` (req) · `notes` | `zone`, `type`, `amount`, `description`, `party`, `relatedUserId`, `occurredAt`, `notes` |
+| `update_organization_transaction` | admin + leader | `transactionId` (req) · `zone` · `type` · `amount` · `description` · `party` · `relatedUserId` · `occurredAt` · `notes` · `note` (req) | `transactionId`, `transactionId` (not found / void), `zone`, `type`, `amount`, `description`, `party`, `relatedUserId`, `occurredAt`, `notes`, `note` |
+| `void_organization_transaction` | admin + leader | `transactionId` (req) · `note` (req) | `transactionId`, `transactionId` (not found), `note` |
+| `get_finance_audit_logs` | admin + leader | `search ""` · `zone "all"` · `entityType "all"` · `actionType "all"` · `startDate "all"` · `endDate "all"` · `page 1` · `perPage 10` | `search`, `zone` (audit / leader), `entityType`, `actionType`, `startDate`, `endDate`, `startDate` (range), `page`, `perPage` |
+
+| Action | `data` keys | Ordering / scope | Success message | Evidence |
+| ------ | ----------- | ---------------- | --------------- | -------- |
+| `get_payment_items` | `capabilities`, `scope`, `summary`, `items`, `filterOptions`, `pagination` | items `isActive DESC, createdAt DESC, id DESC`; summary unfiltered | `Daftar item pembayaran berhasil diambil.` | 3.1, 9.2 |
+| `create_payment_item` | `capabilities`, `scope`, `item`, `assignment {assignedCount, skippedCount}`, `auditId` | one transaction item → bulk obligations → audit | `Item pembayaran berhasil dibuat dan diterapkan kepada seluruh jamaah.` | 3.2, 9.2, 9.4 |
+| `update_payment_item` | `capabilities`, `scope`, `item`, `obligationImpact {updatedCount, preservedCount}`, `auditId` | writes `payment_items` only | `Item pembayaran berhasil diperbarui.` | 3.3, 9.2, 9.6 |
+| `set_payment_item_active` | `capabilities`, `scope`, `item`, `auditId` | `is_active` only; idempotent | `Item pembayaran berhasil diaktifkan.` / `Item pembayaran berhasil dinonaktifkan.` | 3.4, 9.2, 9.5 |
+| `get_holy_land_payment_report` | `capabilities`, `scope`, `summary`, `statusBreakdown`, `transactions`, `obligations`, `pagination`, `obligationPagination` | transactions `paidAt DESC, id DESC`; obligations `jamaah.fullName ASC, obligationId ASC`; summary/breakdown unfiltered, dates on transactions only | `Laporan Holy Land Payment berhasil diambil.` | 4.1–4.3, 9.2 |
+| `record_jamaah_payment` | `capabilities`, `scope`, `transaction`, `obligation`, `auditId` | row inserted `pending`; `TRX-YYYYMMDD-NNNN` | `Pembayaran jamaah berhasil dicatat.` | 5.1–5.2, 9.2, 9.4 |
+| `update_jamaah_payment` | `capabilities`, `scope`, `transaction`, `obligation`, `auditId` | audit `correct`; verified row stays money-effective | `Pembayaran jamaah berhasil diperbarui.` | 5.3, 9.2, 9.5 |
+| `verify_jamaah_payment` | `capabilities`, `scope`, `transaction`, `obligation`, `auditId` | `pending → verified`; idempotent | `Pembayaran jamaah berhasil diverifikasi.` | 5.4, 9.2, 9.5 |
+| `reject_jamaah_payment` | `capabilities`, `scope`, `transaction`, `obligation`, `auditId` | `→ rejected`, row kept, reads emit `cancelled`; idempotent | `Pembayaran jamaah berhasil ditolak.` | 5.4, 9.2, 9.5 |
+| `override_obligation_status` | `capabilities`, `scope`, `obligation`, `auditId` | writes `status` + `status_note` only | `Status kewajiban pembayaran berhasil diubah.` | 5.5, 9.2, 9.5 |
+| `record_organization_transaction` | `capabilities`, `scope`, `transaction`, `auditId` | `ORG-YYYYMMDD-NNNN`; `status posted`; `direction in/out` | `Transaksi keuangan organisasi berhasil dicatat.` | 6.1, 9.2, 9.4 |
+| `update_organization_transaction` | `capabilities`, `scope`, `transaction`, `auditId` | audit `correct`; source stays `posted`, reads emit `corrected` | `Transaksi keuangan organisasi berhasil diperbarui.` | 6.2, 9.2, 9.5 |
+| `void_organization_transaction` | `capabilities`, `scope`, `transaction`, `auditId` | `status void`, row kept, reads emit `cancelled`; idempotent | `Transaksi keuangan organisasi berhasil dibatalkan.` | 6.3, 9.2, 9.5 |
+| `get_finance_audit_logs` | `capabilities`, `scope`, `summary`, `items`, `filterOptions`, `pagination` | items `occurredAt DESC, id DESC`; summary follows every filter | `Log audit keuangan berhasil diambil.` | 7.1–7.3, 9.2, 9.3 |
+
+Shared response objects are contract §7: `PaymentItem` §7.1, `ObligationSummary` §7.2, `HolyLandTransaction` §7.3, `HolyLandObligation` §7.4, `FinanceAuditLogRow` §7.5, `pagination` §7.6. Every mutation returns a numeric `data.auditId`; no mutation can commit without its audit row (9.4).
+
+### SQL Change List
+
+The only database schema change in the whole project is the additive audit table:
+
+| File | Added block (commit `a59180f`, Phase 1) |
+| ---- | -------------------------------------- |
+| `database/migrations.sql` | `CREATE TABLE finance_audit_logs (...)` + `ALTER TABLE finance_audit_logs` (primary key / index) + `ALTER TABLE finance_audit_logs` (auto-increment) |
+| `database/schema.sql` | The same block mirrored (create + index + auto-increment) |
+
+- Nothing else changed: zero statements against `app_settings`, `attendances`, `events`, `keberangkatan`, `landing_sections`, `users`, `payment_items`, `user_payment_obligations`, `payment_transactions`, `exchange_rates`, `organization_transactions`.
+- Confirmed in 9.6: all 11 `CHECKSUM TABLE` values still equal the 0.1 baseline, and Phase 1's diff on `database/` is only `finance_audit_logs` statements.
+
+### Contract §15 acceptance checklist
+
+| # | Acceptance criterion | Evidence | Result |
+| - | -------------------- | -------- | ------ |
+| 1 | All Phase 2 actions are `POST` to `admin.php`/`leader.php`, pure JSON, no query string, no `Authorization`, `withCredentials: true` | 8.1–8.3, 9.2, 9.3 | Verified for POST/JSON/no query/no auth header; `withCredentials` is the frontend axios setting (§2) |
+| 2 | Role and zone come from the session; the body cannot widen either | 2.1, 2.4, 9.2, 9.3 | Verified |
+| 3 | Admin-only actions on `leader.php` return `401`; leader cross-zone targets return `401` | 9.3 | Verified (5 admin-only + 2 cross-zone) |
+| 4 | Every `200` includes `capabilities`; `scope` reflects the effective server scope | 9.2, 9.3 | Verified |
+| 5 | `writeActionsEnabled` true for both roles; `canManagePaymentItems` true for admin only | 9.2, 9.3 | Verified |
+| 6 | Every mutation returns `auditId` and inserts exactly one audit row in the same transaction | 9.2, 9.4 | Verified (12 mutations → `auditId` 1–12) |
+| 7 | `create_payment_item` assigns to every active Jamaah atomically; a failed bulk insert rolls back the item | 9.4 | Verified (injected obligation trigger; no item row) |
+| 8 | `update_payment_item` never rewrites existing obligation amounts or transactions | 3.3, 9.6 | Verified |
+| 9 | `set_payment_item_active` never deletes obligations/transactions/audit; reactivation does not backfill | 3.4, 9.5 | Verified |
+| 10 | Holy Land report joins the existing rows; no duplicate table or row | 4.1–4.3 | Verified (counts equal `COUNT(DISTINCT pt.id)`) |
+| 11 | Holy Land `summary`/`statusBreakdown` unfiltered; tables filtered; dates apply to transactions only | 4.2, 4.3 | Verified |
+| 12 | `record` inserts `pending`; `verify` makes it count; `reject` never deletes | 5.1, 5.4, 9.5 | Verified |
+| 13 | SAR uses `ExchangeRateService`; FX fields frozen on the transaction | 5.2 | Verified (FX invariance after a newer rate) |
+| 14 | Missing rate → `400 errors.exchangeRate`; no fabricated rate | 5.2, 9.4 | Verified |
+| 15 | Overpayment rejected; the obligation row is locked during calculation | 5.1, 9.5 | Verified (row lock serialized two parallel requests) |
+| 16 | `override_obligation_status` requires `statusNote` and never changes amounts/transactions | 5.5, 9.5 | Verified |
+| 17 | Organization record/correct/void keep money separate; void never deletes | 6.1–6.3, 9.5 | Verified |
+| 18 | Corrected rows emit `corrected`; rejected/void emit `cancelled`; only posted/corrected count | 2.3, 9.5 | Verified |
+| 19 | Audit snapshots are raw JSON with canonical camelCase keys; `changedKeys` derived | 7.2, 7.3 | Verified (all 9 action types / 4 entity types) |
+| 20 | Audit admin sees all zones + Global; leader sees only the session zone, never Global | 7.1, 9.3 | Verified |
+| 21 | Money is JSON integers; timestamps `+07:00`; dates `YYYY-MM-DD`; empty scalars `null` | 2.5, 9.1 | Verified |
+| 22 | `400` has exactly one `errors` key with exact copy; `500` never leaks SQL/stack | 2.6, 9.7 | Verified (controlled 500: generic message, no leak) |
+| 23 | No DDL ran on the six legacy tables or the five finance tables | 1.2, 1.6, 9.6 | Verified (11 checksums unchanged) |
+| 24 | `finance_audit_logs` was created only after explicit Backend confirmation | 1.2 | Verified (approval recorded in Phase 1) |
+
+### State after this batch
+
+- 10.1 is complete: the log is complete enough to produce the Frontend API reference with zero PHP source reads.
+- 10.2 (`frontend-api-reference.md`) is next and was not started.

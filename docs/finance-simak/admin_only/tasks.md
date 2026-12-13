@@ -628,10 +628,12 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 ## Phase 10 — Handoff documentation
 
 ### 10.1 Distillation input and SQL change list
-- [ ] Re-read `implementation-log.md` and confirm every action has recorded request fields, defaults, response keys, ordering, messages, and verification evidence.
-- [ ] Produce the explicit SQL change list (the `finance_audit_logs` block in `database/migrations.sql` + the mirror in `database/schema.sql`) and state that nothing else changed.
-- [ ] Run the contract §15 acceptance checklist and record each result against a phase.
+- [x] Re-read `implementation-log.md` and confirm every action has recorded request fields, defaults, response keys, ordering, messages, and verification evidence.
+- [x] Produce the explicit SQL change list (the `finance_audit_logs` block in `database/migrations.sql` + the mirror in `database/schema.sql`) and state that nothing else changed.
+- [x] Run the contract §15 acceptance checklist and record each result against a phase.
 - **Output:** the log is complete enough to be turned into the Frontend API reference without re-reading code.
+
+> Batch note (2026-12-13): 10.1 complete. The log now carries a consolidated distillation table for all 14 actions (mount, request fields and defaults, `400` keys, `data` keys, ordering, exact success messages, evidence phase), the explicit SQL Change List (only the additive `finance_audit_logs` block from commit `a59180f` in `migrations.sql` and its `schema.sql` mirror; zero statements against the 11 protected tables), and the full 24-item contract §15 acceptance checklist with a phase citation per item. `frontend-api-reference.md` was not created; that is 10.2.
 
 ### 10.2 Frontend API reference draft
 - [ ] Produce `docs/finance-simak/admin_only/frontend-api-reference.md` from the log: action → mount point → request fields → response fields → `400`/`401` copy → ordering and pagination rules.
