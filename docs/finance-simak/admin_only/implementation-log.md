@@ -64,7 +64,7 @@
 | 6 — Shared organization cash mutations | 6.1–6.3 | **Complete 2026-12-13.** 6.1 `recordOrganizationTransaction()`, 6.2 `updateOrganizationTransaction()`, and 6.3 `voidOrganizationTransaction()` |
 | 7 — Shared audit log read endpoint | 7.1–7.3 | **Complete 2026-12-13.** 7.1–7.2 `getFinanceAuditLogs()` shipped; 7.3 verification matrix passed (`31 passed, 0 failed`) |
 | 8 — Entrypoint wiring | 8.1–8.3 | **Complete 2026-12-13.** Fourteen cases mounted on both entrypoints, additions only |
-| 9 — HTTP smoke tests and checksum verification | 9.1–9.7 | **In progress 2026-12-13.** 9.1 static checks, 9.2 admin matrix, 9.3 leader matrix, 9.4 rollback and 9.5 edge cases passed; 9.6–9.7 pending |
+| 9 — HTTP smoke tests and checksum verification | 9.1–9.7 | **Complete 2026-12-13.** Static checks, admin and leader HTTP matrices, rollback proofs, edge cases, checksums, and workspace hygiene all passed |
 | 10 — Handoff documentation | 10.1–10.2 | Not started |
 
 ---
@@ -1849,3 +1849,46 @@ Real admin session (`users.id = 1`) via a PHP session file; every request was `P
 ### State after this batch
 
 - 9.3, 9.4, and 9.5 are complete. 9.6 (checksum/additive audit) and 9.7 (envelope, leaks, logs, workspace) remain pending.
+
+---
+
+## Phase 9.6–9.7 — Checksum/additive audit and envelope/workspace hygiene (closing Phase 9)
+
+**Date:** 2026-12-13
+**Runtime:** PHP `8.2.12` (CLI + Apache), MariaDB `10.4.32-MariaDB`, local Apache; `simak_db` read-only, one throwaway `simak_probe_p97` clone for the controlled `500`.
+**Scope:** Verification only. No source file changed. The scratch database, runner, and session files were deleted.
+
+### 9.6 Checksums and additive-only audit
+
+| Table | Checksum | 0.1 baseline | Rows |
+| ----- | -------- | ------------ | ---- |
+| `app_settings` | 2010996451 | 2010996451 | 1 |
+| `attendances` | 402448775 | 402448775 | 1 |
+| `events` | 1814920635 | 1814920635 | 14 |
+| `keberangkatan` | 2731923509 | 2731923509 | 179 |
+| `landing_sections` | 3603662873 | 3603662873 | 7 |
+| `users` | 4201796024 | 4201796024 | 180 |
+| `payment_items` | 2942867016 | 2942867016 | 5 |
+| `user_payment_obligations` | 3542475513 | 3542475513 | 5 |
+| `payment_transactions` | 140080092 | 140080092 | 8 |
+| `exchange_rates` | 4050221879 | 4050221879 | 3 |
+| `organization_transactions` | 1101286274 | 1101286274 | 27 |
+
+- All 11 checksums and row counts are identical to the 0.1 baseline; `finance_audit_logs` has `0` rows and `AUTO_INCREMENT = 1`; `SHOW DATABASES LIKE 'simak%'` returns only `simak_db`.
+- Audit reconciliation: every successful mutation wrote exactly one audit row while the harnesses ran (9.2: 12 mutations → `auditId` 1–12; 9.4–9.5 counts matched each action). After cleanup the audit table is intentionally back to 0, so no mutation row is missing.
+- Phase 1 commit `a59180f` adds exactly one `finance_audit_logs` block (`CREATE TABLE` + index + auto-increment `ALTER`) to `migrations.sql`/`schema.sql` and zero statements against a protected table. Earlier statements in those files are the pre-existing baseline history, not Phase 1 changes.
+
+### 9.7 Envelope, leaks, logs, workspace
+
+| Check | Result |
+| ----- | ------ |
+| `400` envelope | one `errors` key (`category`), `status failed`, `message Parameter permintaan tidak valid.`, no `data` |
+| `401` envelope | `status failed`, session message, no `data`, no `errors` |
+| Controlled `500` (scratch clone, injected audit trigger) | `{"status":"error","message":"Terjadi kesalahan pada server. Silakan coba lagi."}`; no `data`, no `errors`, no SQL/table/path/stack leak, source row rolled back |
+| `200` responses reporting `failed` | 0 |
+| `logs/api_request_2026-12-13.log` | all 14 Phase 2 actions recorded (plus `does_not_exist` for the 404 probe) |
+| `git status --porcelain --untracked-files=all` | clean: no harness scripts, `sess_*` files, scratch SQL, or scratch database |
+
+### State after this batch
+
+- **Phase 9 is closed.** Phase 10 (handoff documentation) is next and was not started.

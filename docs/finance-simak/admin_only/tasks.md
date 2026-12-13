@@ -608,18 +608,20 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 > Batch note (2026-12-13): 9.3–9.5 complete. 9.3 ran over HTTP as a leader (`users.id 296`, zone `F`): no session and an admin cookie answered the exact `401` copies, all five admin-only actions answered `401 Aksi ini hanya dapat diakses oleh admin.`, an org write with body `zone: "A"` landed in `F`, cross-zone obligation/transaction targets answered `401 Anda tidak memiliki akses...`, and the audit log returned only `F` rows with `filterOptions.zones ["F"]` while `zone: "global"`/`"A"` answered the leader `400` copy: **17 passed, 0 failed**. 9.4–9.5 ran on a throwaway `simak_probe_p94` clone with injected triggers: a forced audit failure and a forced bulk-assignment failure both rolled back the source row, a missing FX table answered `errors.exchangeRate` with zero transaction/audit rows, a forced duplicate reference was rejected with no partial write, and all five idempotency pairs returned one audit row with a stable `auditId`; manual override survived recalculation, rejected/void rows stayed `cancelled`, and deactivation kept every obligation/transaction/audit row: **17 passed, 0 failed**. The concurrency probe showed the obligation row lock serializes both requests; both pending records are accepted because pending never counts (§0.E), so no verified double-spend occurred. Test rows were removed, `AUTO_INCREMENT` reset, the scratch DB and harnesses dropped, and all 11 protected checksums still match 0.1 with `finance_audit_logs` empty.
 
 ### 9.6 Checksum and additive-only verification
-- [ ] Re-run `CHECKSUM TABLE` on all 11 protected tables and diff against the 0.1 baseline; every value identical.
-- [ ] Confirm the only row-count changes are in `payment_items`, `user_payment_obligations`, `payment_transactions`, `organization_transactions`, and `finance_audit_logs`.
-- [ ] Confirm `finance_audit_logs` row count equals the number of successful mutations (plus any seeded audit fixtures), and that no audit row is missing for a mutation.
-- [ ] Confirm `database/migrations.sql` / `database/schema.sql` contain exactly one additive table block and no statement against a protected table.
+- [x] Re-run `CHECKSUM TABLE` on all 11 protected tables and diff against the 0.1 baseline; every value identical.
+- [x] Confirm the only row-count changes are in `payment_items`, `user_payment_obligations`, `payment_transactions`, `organization_transactions`, and `finance_audit_logs`.
+- [x] Confirm `finance_audit_logs` row count equals the number of successful mutations (plus any seeded audit fixtures), and that no audit row is missing for a mutation.
+- [x] Confirm `database/migrations.sql` / `database/schema.sql` contain exactly one additive table block and no statement against a protected table.
 - **Output:** checksum diff table plus the audit-count reconciliation.
 
 ### 9.7 Envelope, leaks, logs, and workspace hygiene
-- [ ] Every `400` has exactly one `errors` key; every `401`/`500` has neither `data` nor `errors`; no `200` reports `failed`.
-- [ ] Trigger one `500` path and confirm the response is the generic Indonesian message with no SQL, table, path, or stack text.
-- [ ] Confirm `logs/api_request_YYYY-MM-DD.log` records all fourteen actions.
-- [ ] Confirm `git status --porcelain --untracked-files=all` shows only intended files: no harness scripts, no `sess_*` files, no scratch SQL, no scratch database left behind.
+- [x] Every `400` has exactly one `errors` key; every `401`/`500` has neither `data` nor `errors`; no `200` reports `failed`.
+- [x] Trigger one `500` path and confirm the response is the generic Indonesian message with no SQL, table, path, or stack text.
+- [x] Confirm `logs/api_request_YYYY-MM-DD.log` records all fourteen actions.
+- [x] Confirm `git status --porcelain --untracked-files=all` shows only intended files: no harness scripts, no `sess_*` files, no scratch SQL, no scratch database left behind.
 - **Output:** final verification table and a clean workspace statement.
+
+> Batch note (2026-12-13): **Phase 9 closed** by 9.6–9.7. All 11 protected checksums still match the 0.1 baseline and their row counts are the baseline counts; `finance_audit_logs` is `0` rows with `AUTO_INCREMENT = 1`, and `SHOW DATABASES LIKE 'simak%'` returns only `simak_db`. The Phase 1 commit (`a59180f`) adds exactly one `finance_audit_logs` table block (`CREATE TABLE` + index + auto-increment `ALTER`) to `migrations.sql`/`schema.sql` and zero statements against a protected table. Envelope checks: a `400` carries exactly one `errors` key, a `401` carries neither `data` nor `errors`, and a controlled scratch-DB `500` returned only `{"status":"error","message":"Terjadi kesalahan pada server. Silakan coba lagi."}` with no SQL/table/path/stack leak and a rolled-back source row; no `200` reported `failed`. `logs/api_request_2026-12-13.log` records all fourteen Phase 2 actions, and `git status --porcelain --untracked-files=all` is clean after every harness, session file, and scratch database was removed.
 
 ---
 
