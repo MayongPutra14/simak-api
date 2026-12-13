@@ -120,6 +120,12 @@
  * may coexist with `remainingAmount > 0`, and one `manual_override` /
  * `jamaah_obligation` audit row carries `{ status, statusNote }` snapshots.
  *
+ * Phase 6.1 (tasks.md §6.1, contract §10.6): `recordOrganizationTransaction()` —
+ * organizational cash never mixes with pilgrim money. The write zone follows D9
+ * (admin body zone, leader session zone), an optional `relatedUserId` must be a
+ * jamaah inside that zone, and one `create` audit row commits with the `posted`
+ * `ORG-YYYYMMDD-NNNN` row.
+ *
  * Reference: docs/finance-simak/admin-leader/api-contract.md §2–§8
  *            docs/finance-simak/admin_only/api-contract.md §3, §5, §10, §13, §14.3
  */
@@ -8361,6 +8367,161 @@ class AdminLeaderFinanceController
       $this->rollbackMutation();
       $this->respondServerError('Failed to override the obligation status', $e);
     }
+  }
+
+  // =========================================================================
+  // MUTATION: ORGANIZATION CASH (tasks.md §6.1, contract §10.6)
+  // =========================================================================
+
+  /**
+   * Record one organizational income or expense (contract §10.6, FR-36–FR-41).
+   *
+   * Both roles own this action, so the caller comes from
+   * `getFinanceContext()`. The write zone follows D9: an admin must name a
+   * concrete `A`–`F` zone, while a leader is forced to the session zone and any
+   * body `zone` is ignored. Only `organization_transactions` is written, so no
+   * pilgrim total can move (BR-01/BR-13/BR-14).
+   *
+   * An optional `relatedUserId` must be an existing `role = 'user'` account
+   * inside the resolved write zone; anything else answers `Jamaah tidak
+   * ditemukan.`, so a leader can never probe another zone.
+   *
+   * The row is stored as `posted` with a server-generated `ORG-YYYYMMDD-NNNN`
+   * reference, `recorded_by` = session actor, and `direction` derived on read.
+   * Exactly one `create` audit row commits with it (§14.3).
+   */
+  public function recordOrganizationTransaction($data)
+  {
+    // 0. a missing body must behave like an empty one, never a type error
+    $data = is_array($data) ? $data : [];
+
+    // 1. resolve the caller from the session; the scope is server-built only
+    $errors = [];
+    $context = $this->getFinanceContext($data, $errors);
+
+    // 2. the write zone is the session zone for a leader, the body zone for an admin
+    $zone = $this->resolveOrganizationWriteZone($context, $data, $errors);
+
+    // 3. validate in D15 order: enum, amount, text, linked jamaah, then the date
+    $type = $this->validateOrganizationType($data, $errors);
+    $amount = $this->assertIdrAmount($data, 'amount', true, $errors);
+    $description = $this->validateOrganizationDescription($data, $errors);
+    $party = $this->validateParty($data, $errors);
+    $relatedUserId = $this->validateRelatedUserId($data, $errors);
+    $notes = $this->validateNotes($data, $errors);
+    $occurredAt = $this->validateOccurredAt($data, $errors, true);
+
+    // 4. a linked jamaah must exist inside the resolved write zone (D9)
+    if ($relatedUserId !== null) {
+      $this->assertRelatedJamaahExists($relatedUserId, $zone, $errors);
+    }
+
+    $this->assertValidInput($errors);
+
+    try {
+      // 5. one transaction owns the row and its single audit row
+      $this->beginMutation();
+
+      // 6. the reference is generated inside the transaction, dated by occurredAt
+      $referenceNo = $this->nextOrganizationReferenceNo($occurredAt);
+
+      // 7. insert the posted row with the session actor as its recorder
+      $insert = $this->conn->prepare(
+        'INSERT INTO organization_transactions
+          (reference_no, zone, type, amount_idr, description, party_name,
+            related_user_id, occurred_at, status, notes, recorded_by)
+        VALUES
+          (:reference_no, :zone, :type, :amount_idr, :description, :party_name,
+            :related_user_id, :occurred_at, :status, :notes, :recorded_by)'
+      );
+
+      $insert->bindValue(':reference_no', $referenceNo, PDO::PARAM_STR);
+      $insert->bindValue(':zone', $zone, PDO::PARAM_STR);
+      $insert->bindValue(':type', $type, PDO::PARAM_STR);
+      $insert->bindValue(':amount_idr', (int) $amount, PDO::PARAM_INT);
+      $insert->bindValue(':description', $description, PDO::PARAM_STR);
+      $insert->bindValue(':party_name', $party, $party === null ? PDO::PARAM_NULL : PDO::PARAM_STR);
+      $insert->bindValue(':related_user_id', $relatedUserId, $relatedUserId === null ? PDO::PARAM_NULL : PDO::PARAM_INT);
+      $insert->bindValue(':occurred_at', $occurredAt, PDO::PARAM_STR);
+      $insert->bindValue(':status', self::ORGANIZATION_STATUS_POSTED, PDO::PARAM_STR);
+      $insert->bindValue(':notes', $notes, $notes === null ? PDO::PARAM_NULL : PDO::PARAM_STR);
+      $insert->bindValue(':recorded_by', (int) ($context['user']['id'] ?? 0), PDO::PARAM_INT);
+      $insert->execute();
+
+      $transactionId = (int) $this->conn->lastInsertId();
+
+      if ($transactionId <= 0) {
+        throw new RuntimeException('recordOrganizationTransaction(): insert returned no row id');
+      }
+
+      // 8. read the stored row back so the payload and the snapshot agree
+      $transactionRow = $this->fetchOrganizationTransactionRow($transactionId);
+
+      if ($transactionRow === null) {
+        throw new RuntimeException('recordOrganizationTransaction(): inserted transaction could not be read back');
+      }
+
+      // 9. one create audit row: transaction zone, ORG reference, no before snapshot
+      $auditId = $this->insertFinanceAuditLog(
+        $context,
+        self::AUDIT_ACTION_CREATE,
+        self::AUDIT_ENTITY_ORGANIZATION,
+        $transactionId,
+        $this->resolveAuditReferenceNo(self::AUDIT_ENTITY_ORGANIZATION, $transactionRow),
+        $zone,
+        null,
+        $this->buildOrganizationSnapshot($transactionRow, false),
+        null
+      );
+
+      // 10. the row only exists once the audit row commits too
+      $this->commitMutation();
+
+      $this->respond(200, 'success', 'Transaksi keuangan organisasi berhasil dicatat.', [
+        'capabilities' => $context['capabilities'],
+        'scope' => $context['scope'],
+        'transaction' => $this->normalizeOrganizationRow($transactionRow),
+        'auditId' => $auditId,
+      ]);
+    } catch (Throwable $e) {
+      $this->rollbackMutation();
+      $this->respondServerError('Failed to record the organization transaction', $e);
+    }
+  }
+
+  /**
+   * Read one organization row back with its recorder and jamaah joined.
+   *
+   * The payload and the audit snapshot must read the same projection, so both
+   * use this reader (contract §6.5, §14.3).
+   *
+   * @param int $transactionId `organization_transactions.id`
+   * @return array<string,mixed>|null
+   */
+  private function fetchOrganizationTransactionRow($transactionId)
+  {
+    return $this->fetchOneRow(
+      'SELECT
+          t.id,
+          t.reference_no,
+          t.zone,
+          t.type,
+          t.amount_idr,
+          t.description,
+          t.party_name,
+          t.related_user_id,
+          t.occurred_at,
+          t.status,
+          t.notes,
+          actor.nama_lengkap AS recorded_by_name,
+          related.nama_lengkap AS related_full_name
+        FROM organization_transactions t
+        LEFT JOIN users actor ON actor.id = t.recorded_by
+        LEFT JOIN users related ON related.id = t.related_user_id
+        WHERE t.id = :transaction_id
+        LIMIT 1',
+      ['transaction_id' => (int) $transactionId]
+    );
   }
 
   /**

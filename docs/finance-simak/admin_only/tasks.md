@@ -496,9 +496,9 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 ## Phase 6 — Shared organization cash mutations
 
 ### 6.1 `record_organization_transaction`
-- [ ] Validate `zone` (admin required, leader ignored), `type`, `amount`, `description`, `party`, `relatedUserId`, `occurredAt`, `notes`; force the leader zone from the session (D9).
-- [ ] Validate `relatedUserId` as an existing `role = 'user'` row inside the allowed zone; answer `Jamaah tidak ditemukan.` otherwise.
-- [ ] Insert with generated `ORG-YYYYMMDD-NNNN` reference, `status = 'posted'`, `recorded_by` = session actor, `direction` derived on read; write one `create` audit row with the transaction zone.
+- [x] Validate `zone` (admin required, leader ignored), `type`, `amount`, `description`, `party`, `relatedUserId`, `occurredAt`, `notes`; force the leader zone from the session (D9).
+- [x] Validate `relatedUserId` as an existing `role = 'user'` row inside the allowed zone; answer `Jamaah tidak ditemukan.` otherwise.
+- [x] Insert with generated `ORG-YYYYMMDD-NNNN` reference, `status = 'posted'`, `recorded_by` = session actor, `direction` derived on read; write one `create` audit row with the transaction zone.
 - **Output:** contract §10.6 payload; no pilgrim money touches organization totals.
 
 ### 6.2 `update_organization_transaction`

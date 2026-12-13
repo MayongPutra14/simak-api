@@ -60,8 +60,8 @@
 | 2 — Controller foundation and atomic audit helper | 2.1–2.6 | **Complete 2026-12-11.** 2.1–2.4 capabilities, admin guard, transaction skeleton, audit snapshots/writer, row locks and target resolvers. 2.5–2.6 FX gateway, amount helpers, `TRX-`/`ORG-` references, and the full §0.C validator set with D15 precedence |
 | 3 — Admin-only payment item endpoints | 3.1–3.5 | **Complete 2026-12-12.** 3.1 `getPaymentItems()`, 3.2 `createPaymentItem()`, 3.3 `updatePaymentItem()`, 3.4 `setPaymentItemActive()`, and the 3.5 admin/leader CLI matrix |
 | 4 — Admin-only Holy Land payment report | 4.1–4.3 | **Complete 2026-12-12.** 4.1 aggregates, 4.2 transaction/obligation blocks, and 4.3 no-double-count/reconciliation proof |
-| 5 — Shared pilgrim payment and obligation mutations | 5.1–5.5 | **In progress 2026-12-12.** 5.1 `recordJamaahPayment()` IDR path, 5.2 SAR/FX path, and 5.3 `updateJamaahPayment()` complete; 5.4–5.5 pending |
-| 6 — Shared organization cash mutations | 6.1–6.3 | Not started |
+| 5 — Shared pilgrim payment and obligation mutations | 5.1–5.5 | **Complete 2026-12-13.** 5.1 `recordJamaahPayment()` IDR path, 5.2 SAR/FX path, 5.3 `updateJamaahPayment()`, 5.4 verify/reject, and 5.5 `overrideObligationStatus()` |
+| 6 — Shared organization cash mutations | 6.1–6.3 | **In progress 2026-12-13.** 6.1 `recordOrganizationTransaction()` complete; 6.2–6.3 pending |
 | 7 — Shared audit log read endpoint | 7.1–7.3 | Not started |
 | 8 — Entrypoint wiring | 8.1–8.3 | Not started |
 | 9 — HTTP smoke tests and checksum verification | 9.1–9.7 | Not started |
@@ -1497,3 +1497,48 @@ The response carries `capabilities`, `scope`, `transaction` (§10.1 keys), `obli
 
 1. Phase 6 — the shared organization cash mutations (`record` / `update` / `void`).
 2. Phase 8 remains the first entrypoint change and stays additions-only.
+
+---
+
+## Phase 6.1 — `recordOrganizationTransaction()`
+
+**Date:** 2026-12-13
+**Runtime:** PHP `8.2.12` (CLI), MariaDB `10.4.32-MariaDB`; throwaway `simak_probe_p61` built from `database/schema.sql`, dropped after the probe; `simak_db` read for `CHECKSUM TABLE` only.
+**Scope:** `controllers/AdminLeaderFinanceController.php` only. No schema change, no entrypoint change, no change to `controllers/ExchangeRateService.php` or any frozen controller. 6.2 and 6.3 remain untouched.
+
+### What changed
+
+- `recordOrganizationTransaction($data)` follows the Phase 5 action shape: `getFinanceContext($data, $errors)`, then `resolveOrganizationWriteZone()` (D9), then the existing Phase 2.6 validators in D15 stage order (`type` → `amount` → `description` / `party` / `notes` → `relatedUserId` → `occurredAt`). A leader's body `zone` is never read; an admin without a concrete `A`–`F` zone answers `errors.zone` with the contract §13 copy.
+- `relatedUserId` is only accepted when `assertRelatedJamaahExists()` finds a `role = 'user'` row in the resolved write zone; an unknown id, a non-jamaah account, or a cross-zone jamaah all answer `400` `errors.relatedUserId` `Jamaah tidak ditemukan.`
+- One transaction owns the write: `nextOrganizationReferenceNo($occurredAt)` generates `ORG-YYYYMMDD-NNNN`, the row is inserted as `posted` with `recorded_by` = session actor, then one `create` / `organization_transaction` audit row commits with it — transaction zone, `ORG-` reference, `before_values` `NULL`, and the §14.3 snapshot key order.
+- `direction` is derived in `normalizeOrganizationRow()` (`income → in`, `expense → out`); the response adds `relatedJamaah` through the new shared `fetchOrganizationTransactionRow()` join used by both the payload and the snapshot.
+
+### Verification
+
+| Check | Result |
+| ----- | ------ |
+| `php -l controllers/AdminLeaderFinanceController.php` | `No syntax errors detected` |
+| CLI assertion matrix (`simak_probe_p61`) | `275 passed, 0 failed` |
+| Admin income / expense | `200`, `ORG-20261204-0001` / `-0002`, `in` / `out`, `posted`, recordedBy resolved |
+| Leader session lock | body `zone: "A"` ignored, row and `scope.zone` stay `F`, `zoneLocked: true` |
+| Leader same-zone jamaah | `200` with `relatedJamaah` `{ userId: 13, fullName: "Jamaah Zona F" }` |
+| `relatedUserId` rejects | non-jamaah, unknown id, cross-zone (leader and admin) → `400` `Jamaah tidak ditemukan.`, zero writes |
+| ORG sequence | per-day `0001 → 0004` across four rows |
+| ISO-8601 offset | `2026-12-06T01:30:00+09:00` stored `2026-12-05 23:30`, emitted `+07:00` |
+| D15 matrix (15 cases) | one `errors` key, verbatim §13 copy, no row and no audit row |
+| Audit integrity | `6` rows, all `create`, `before_values` all `NULL`, snapshot keys exactly §14.3, zone = row zone |
+| Domain isolation | pilgrim tables still empty; organization income `6734000`, expense `755000`, balance `5979000` |
+| Protected tables in throwaway DB | checksums unchanged before/after |
+| 11 baseline checksums in `simak_db` | all 11 match the 0.1 baseline |
+| Scratch hygiene | `simak_probe_p61` dropped, probe scripts deleted, `SHOW DATABASES LIKE 'simak%'` → only `simak_db` |
+
+### State after this batch
+
+- `recordOrganizationTransaction()` is complete and not mounted yet, so over HTTP it still falls through to the legacy `404` until Phase 8.
+- `fetchOrganizationTransactionRow()` is the shared read-back for the remaining organization actions.
+
+### Open items
+
+1. Phase 6.2 — `update_organization_transaction` (correction, `void` immutability, zone move for admin).
+2. Phase 6.3 — `void_organization_transaction` (idempotent `void`, zero deletion).
+3. Phase 8 remains the first entrypoint change and stays additions-only.
