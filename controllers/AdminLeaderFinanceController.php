@@ -108,6 +108,18 @@
  * needs a fresh snapshot, `SAR → IDR` clears the FX columns, and one `correct`
  * audit row carries the full before/after snapshots.
  *
+ * Phase 5.4 (tasks.md §5.4, contract §10.3, §10.4): `verifyJamaahPayment()` and
+ * `rejectJamaahPayment()` — the money gate. Verify moves `pending → verified`,
+ * reject moves `pending`/`verified → rejected` without ever deleting a row, and
+ * both re-derive the owning obligation through `syncObligationStatus()` while
+ * preserving an active manual override. Repeating either action is a D4 no-op
+ * that reuses the existing audit id instead of writing a second row.
+ *
+ * Phase 5.5 (tasks.md §5.5, contract §10.5): `overrideObligationStatus()` writes
+ * only `user_payment_obligations.status` / `status_note`, so a manual `paid`
+ * may coexist with `remainingAmount > 0`, and one `manual_override` /
+ * `jamaah_obligation` audit row carries `{ status, statusNote }` snapshots.
+ *
  * Reference: docs/finance-simak/admin-leader/api-contract.md §2–§8
  *            docs/finance-simak/admin_only/api-contract.md §3, §5, §10, §13, §14.3
  */
@@ -4618,19 +4630,20 @@ class AdminLeaderFinanceController
   }
 
   /**
-   * Derive one obligation status from verified payments (contract §9.3).
+   * Derive one obligation status from verified payments (contract §9.3, §10.5).
    *
-   * A stored `paid` plus a non-blank `status_note` is the D2 manual override
-   * and wins without rewriting any amount. Otherwise: nothing paid → `unpaid`;
+   * A non-blank `status_note` is the D2 manual override and wins without
+   * rewriting any amount, so `override_obligation_status` is never silently
+   * cleared by a later recalculation. Otherwise: nothing paid → `unpaid`;
    * paid below the amount → `partial`; paid at or above it → `paid`.
    */
   private function normalizeObligationStatus($amount, $paidAmount, $storedStatus = null, $statusNote = null)
   {
     $note = $this->nullIfBlank($statusNote);
 
-    // 1. decision D2: a manual `paid` override with a note is authoritative
-    if ($storedStatus === self::DERIVED_PAID && $note !== null) {
-      return self::DERIVED_PAID;
+    // 1. decision D2: an active manual override wins over the derived status
+    if ($note !== null) {
+      return $this->normalizeCanonicalObligationStatus($storedStatus);
     }
 
     $amount = (int) $amount;
@@ -7572,23 +7585,7 @@ class AdminLeaderFinanceController
       }
 
       // 10. read the stored row back so the payload and the snapshot agree
-      $transactionRow = $this->fetchOneRow(
-        'SELECT
-            pt.id, pt.obligation_id, pt.user_id, pt.reference_no, pt.amount_idr,
-            pt.currency, pt.original_currency, pt.original_amount, pt.exchange_rate,
-            pt.exchange_rate_date, pt.method, pt.paid_at, pt.status, pt.notes, pt.recorded_by,
-            recorder.nama_lengkap AS recorded_by_name,
-            pi.id AS payment_item_id,
-            pi.name AS payment_item_name,
-            pi.category AS payment_item_category
-          FROM payment_transactions pt
-          INNER JOIN user_payment_obligations upo ON upo.id = pt.obligation_id
-          INNER JOIN payment_items pi ON pi.id = upo.payment_item_id
-          LEFT JOIN users recorder ON recorder.id = pt.recorded_by
-          WHERE pt.id = :transaction_id
-          LIMIT 1',
-        ['transaction_id' => $transactionId]
-      );
+      $transactionRow = $this->fetchJamaahPaymentRow($transactionId);
 
       if ($transactionRow === null) {
         throw new RuntimeException('recordJamaahPayment(): inserted payment could not be read back');
@@ -7857,23 +7854,7 @@ class AdminLeaderFinanceController
       }
 
       // 15. read the corrected row and the re-derived obligation back
-      $transactionRow = $this->fetchOneRow(
-        'SELECT
-            pt.id, pt.obligation_id, pt.user_id, pt.reference_no, pt.amount_idr,
-            pt.currency, pt.original_currency, pt.original_amount, pt.exchange_rate,
-            pt.exchange_rate_date, pt.method, pt.paid_at, pt.status, pt.notes, pt.recorded_by,
-            recorder.nama_lengkap AS recorded_by_name,
-            pi.id AS payment_item_id,
-            pi.name AS payment_item_name,
-            pi.category AS payment_item_category
-          FROM payment_transactions pt
-          INNER JOIN user_payment_obligations upo ON upo.id = pt.obligation_id
-          INNER JOIN payment_items pi ON pi.id = upo.payment_item_id
-          LEFT JOIN users recorder ON recorder.id = pt.recorded_by
-          WHERE pt.id = :transaction_id
-          LIMIT 1',
-        ['transaction_id' => (int) $transactionId]
-      );
+      $transactionRow = $this->fetchJamaahPaymentRow($transactionId);
 
       if ($transactionRow === null) {
         throw new RuntimeException('updateJamaahPayment(): corrected payment could not be read back');
@@ -7912,6 +7893,556 @@ class AdminLeaderFinanceController
       $this->rollbackMutation();
       $this->respondServerError('Failed to update the jamaah payment', $e);
     }
+  }
+
+  // =========================================================================
+  // MUTATION: PILGRIM PAYMENT VERIFICATION (tasks.md §5.4, contract §10.3)
+  // =========================================================================
+
+  /**
+   * Verify one pilgrim payment (contract §10.3, FR-15, FR-16).
+   *
+   * Verification is the only action that makes pilgrim money count: the row
+   * moves `pending → verified`, the owning obligation is re-derived from the
+   * `verified` rows only, and `paid` is promoted automatically when
+   * `paidAmount >= amount` unless a manual override is active (§0.E rule 3).
+   *
+   * Both roles own this action, so the caller is resolved through
+   * `getFinanceContext()` and a leader may only verify a payment whose owning
+   * jamaah sits in the session zone (`requireLeaderZoneMatch()`).
+   *
+   * Re-verifying a `verified` row is idempotent (D4): no second audit row is
+   * written, the latest existing `verify` audit id is reused, and a first-ever
+   * no-op on legacy data seeds exactly one row. A `rejected` row answers `400`
+   * `errors.transactionId` `Transaksi yang ditolak tidak dapat diverifikasi.`
+   *
+   * Field order follows D15: target id + existence → text.
+   */
+  public function verifyJamaahPayment($data)
+  {
+    // 0. a missing body must behave like an empty one, never a type error
+    $data = is_array($data) ? $data : [];
+
+    // 1. resolve the caller from the session; the scope is server-built only
+    $errors = [];
+    $context = $this->getFinanceContext([], $errors);
+    $scope = $context['scope'];
+
+    // 2. validate the target first: the row must exist and may not be rejected
+    $transactionId = $this->validateTransactionId($data, $errors);
+    $existing = $this->assertJamaahPaymentExists($transactionId, $errors);
+
+    if ($existing !== null) {
+      $this->assertJamaahPaymentVerifiable($existing, $errors);
+    }
+
+    // 3. the optional reason is stored on the audit row only
+    $note = $this->validateNote($data, false, $errors);
+    $this->assertValidInput($errors);
+
+    try {
+      // 4. one transaction owns the status change and its single audit row
+      $this->beginMutation();
+
+      // 5. lock the payment before reading its before snapshot
+      $lockedPayment = $this->lockJamaahPayment($transactionId);
+
+      if ($lockedPayment === null) {
+        // the row disappeared between the existence check and the lock
+        $this->rollbackMutation();
+        $this->collectError($errors, 'transactionId', self::MSG_TRANSACTION_NOT_FOUND, self::VALIDATION_STAGE_TARGET);
+        $this->assertValidInput($errors);
+      }
+
+      // 6. re-check the rejected guard on the locked row; the pre-check is not authoritative
+      if (!$this->assertJamaahPaymentVerifiable($lockedPayment, $errors)) {
+        $this->rollbackMutation();
+        $this->assertValidInput($errors);
+      }
+
+      // 7. lock the owning obligation before any balance calculation
+      $obligationId = (int) $lockedPayment['obligation_id'];
+      $lockedObligation = $this->lockObligation($obligationId);
+
+      if ($lockedObligation === null) {
+        throw new RuntimeException('verifyJamaahPayment(): locked obligation could not be found');
+      }
+
+      $obligation = $this->fetchObligationContext($obligationId);
+
+      if ($obligation === null) {
+        throw new RuntimeException('verifyJamaahPayment(): locked obligation could not be read back');
+      }
+
+      // 8. a leader may only verify a payment inside the session zone
+      if (
+        ($scope['zoneLocked'] ?? false) === true
+        && $this->trimOrNull($obligation['jamaahZone']) !== $this->trimOrNull($scope['zone'] ?? null)
+      ) {
+        // respond() refuses to emit with an open transaction, so close it first
+        $this->rollbackMutation();
+        $this->requireLeaderZoneMatch($scope, $obligation['jamaahZone']);
+      }
+
+      // 9. D4 idempotency: an already verified row is never written twice
+      if ($lockedPayment['status'] === self::PAYMENT_STATUS_VERIFIED) {
+        $auditId = $this->findExistingAuditId(
+          self::AUDIT_ENTITY_JAMAAH_PAYMENT,
+          (int) $transactionId,
+          self::AUDIT_ACTION_VERIFY
+        );
+
+        $transactionRow = $this->fetchJamaahPaymentRow($transactionId);
+
+        if ($transactionRow === null) {
+          throw new RuntimeException('verifyJamaahPayment(): verified payment could not be read back');
+        }
+
+        // 9a. a first-ever no-op on legacy data seeds one audit row (D4)
+        if ($auditId === null) {
+          $auditId = $this->insertFinanceAuditLog(
+            $context,
+            self::AUDIT_ACTION_VERIFY,
+            self::AUDIT_ENTITY_JAMAAH_PAYMENT,
+            (int) $transactionId,
+            $this->resolveAuditReferenceNo(self::AUDIT_ENTITY_JAMAAH_PAYMENT, $transactionRow),
+            $obligation['jamaahZone'],
+            $this->buildJamaahPaymentSnapshot($transactionRow, false),
+            $this->buildJamaahPaymentSnapshot($transactionRow, false),
+            $note
+          );
+        }
+
+        $this->commitMutation();
+
+        $this->respond(200, 'success', 'Pembayaran jamaah berhasil diverifikasi.', [
+          'capabilities' => $context['capabilities'],
+          'scope' => $scope,
+          'transaction' => $this->buildRecordedJamaahPaymentPayload(
+            $transactionRow,
+            $this->hasCorrectionAuditRow(self::AUDIT_ENTITY_JAMAAH_PAYMENT, (int) $transactionId)
+          ),
+          'obligation' => $this->buildObligationSummaryPayload($obligation),
+          'auditId' => $auditId,
+        ]);
+      }
+
+      // 10. the before snapshot is the pending state this row leaves behind
+      $before = $this->buildJamaahPaymentSnapshot($lockedPayment, false);
+
+      // 11. only the status changes; every frozen field keeps its stored value
+      $update = $this->conn->prepare(
+        'UPDATE payment_transactions
+          SET status = :status
+          WHERE id = :transaction_id'
+      );
+      $update->bindValue(':status', self::PAYMENT_STATUS_VERIFIED, PDO::PARAM_STR);
+      $update->bindValue(':transaction_id', (int) $transactionId, PDO::PARAM_INT);
+      $update->execute();
+
+      // 12. the verified credit now counts, so the obligation is re-derived
+      $updatedObligation = $this->syncObligationStatus($obligationId, 'verifyJamaahPayment()');
+
+      $transactionRow = $this->fetchJamaahPaymentRow($transactionId);
+
+      if ($transactionRow === null) {
+        throw new RuntimeException('verifyJamaahPayment(): verified payment could not be read back');
+      }
+
+      // 13. one verify audit row: jamaah zone, TRX reference, posted after snapshot
+      $auditId = $this->insertFinanceAuditLog(
+        $context,
+        self::AUDIT_ACTION_VERIFY,
+        self::AUDIT_ENTITY_JAMAAH_PAYMENT,
+        (int) $transactionId,
+        $this->resolveAuditReferenceNo(self::AUDIT_ENTITY_JAMAAH_PAYMENT, $transactionRow),
+        $obligation['jamaahZone'],
+        $before,
+        $this->buildJamaahPaymentSnapshot($transactionRow, false),
+        $note
+      );
+
+      // 14. the money only counts once the audit row commits too
+      $this->commitMutation();
+
+      $this->respond(200, 'success', 'Pembayaran jamaah berhasil diverifikasi.', [
+        'capabilities' => $context['capabilities'],
+        'scope' => $scope,
+        'transaction' => $this->buildRecordedJamaahPaymentPayload(
+          $transactionRow,
+          $this->hasCorrectionAuditRow(self::AUDIT_ENTITY_JAMAAH_PAYMENT, (int) $transactionId)
+        ),
+        'obligation' => $this->buildObligationSummaryPayload($updatedObligation),
+        'auditId' => $auditId,
+      ]);
+    } catch (Throwable $e) {
+      $this->rollbackMutation();
+      $this->respondServerError('Failed to verify the jamaah payment', $e);
+    }
+  }
+
+  // =========================================================================
+  // MUTATION: PILGRIM PAYMENT REJECTION (tasks.md §5.4, contract §10.4)
+  // =========================================================================
+
+  /**
+   * Reject one pilgrim payment (contract §10.4).
+   *
+   * A rejection never deletes anything and never counts toward paid amounts:
+   * the row moves `pending`/`verified → rejected`, reads emit `cancelled`, and
+   * the obligation is recomputed from the remaining `verified` rows with any
+   * manual override preserved.
+   *
+   * Both roles own this action, so a leader may only reject a payment whose
+   * owning jamaah sits in the session zone.
+   *
+   * Rejecting an already `rejected` row is idempotent (D4): no second audit row
+   * is written, the existing `reject` audit id is reused, and a first-ever
+   * no-op on legacy data seeds exactly one row.
+   *
+   * Field order follows D15: target id + existence → text.
+   */
+  public function rejectJamaahPayment($data)
+  {
+    // 0. a missing body must behave like an empty one, never a type error
+    $data = is_array($data) ? $data : [];
+
+    // 1. resolve the caller from the session; the scope is server-built only
+    $errors = [];
+    $context = $this->getFinanceContext([], $errors);
+    $scope = $context['scope'];
+
+    // 2. validate the target first: the row must exist before any text is read
+    $transactionId = $this->validateTransactionId($data, $errors);
+    $this->assertJamaahPaymentExists($transactionId, $errors);
+
+    // 3. a rejection always names its reason (contract §10.4)
+    $note = $this->validateNote($data, true, $errors);
+    $this->assertValidInput($errors);
+
+    try {
+      // 4. one transaction owns the status change and its single audit row
+      $this->beginMutation();
+
+      // 5. lock the payment before reading its before snapshot
+      $lockedPayment = $this->lockJamaahPayment($transactionId);
+
+      if ($lockedPayment === null) {
+        // the row disappeared between the existence check and the lock
+        $this->rollbackMutation();
+        $this->collectError($errors, 'transactionId', self::MSG_TRANSACTION_NOT_FOUND, self::VALIDATION_STAGE_TARGET);
+        $this->assertValidInput($errors);
+      }
+
+      // 6. lock the owning obligation before any balance calculation
+      $obligationId = (int) $lockedPayment['obligation_id'];
+      $lockedObligation = $this->lockObligation($obligationId);
+
+      if ($lockedObligation === null) {
+        throw new RuntimeException('rejectJamaahPayment(): locked obligation could not be found');
+      }
+
+      $obligation = $this->fetchObligationContext($obligationId);
+
+      if ($obligation === null) {
+        throw new RuntimeException('rejectJamaahPayment(): locked obligation could not be read back');
+      }
+
+      // 7. a leader may only reject a payment inside the session zone
+      if (
+        ($scope['zoneLocked'] ?? false) === true
+        && $this->trimOrNull($obligation['jamaahZone']) !== $this->trimOrNull($scope['zone'] ?? null)
+      ) {
+        // respond() refuses to emit with an open transaction, so close it first
+        $this->rollbackMutation();
+        $this->requireLeaderZoneMatch($scope, $obligation['jamaahZone']);
+      }
+
+      // 8. D4 idempotency: an already rejected row is never rewritten
+      if ($lockedPayment['status'] === self::PAYMENT_STATUS_REJECTED) {
+        $auditId = $this->findExistingAuditId(
+          self::AUDIT_ENTITY_JAMAAH_PAYMENT,
+          (int) $transactionId,
+          self::AUDIT_ACTION_REJECT
+        );
+
+        $transactionRow = $this->fetchJamaahPaymentRow($transactionId);
+
+        if ($transactionRow === null) {
+          throw new RuntimeException('rejectJamaahPayment(): rejected payment could not be read back');
+        }
+
+        // 8a. a first-ever no-op on legacy data seeds one audit row (D4)
+        if ($auditId === null) {
+          $auditId = $this->insertFinanceAuditLog(
+            $context,
+            self::AUDIT_ACTION_REJECT,
+            self::AUDIT_ENTITY_JAMAAH_PAYMENT,
+            (int) $transactionId,
+            $this->resolveAuditReferenceNo(self::AUDIT_ENTITY_JAMAAH_PAYMENT, $transactionRow),
+            $obligation['jamaahZone'],
+            $this->buildJamaahPaymentSnapshot($transactionRow),
+            $this->buildJamaahPaymentSnapshot($transactionRow, false),
+            $note
+          );
+        }
+
+        $this->commitMutation();
+
+        $this->respond(200, 'success', 'Pembayaran jamaah berhasil ditolak.', [
+          'capabilities' => $context['capabilities'],
+          'scope' => $scope,
+          'transaction' => $this->buildRecordedJamaahPaymentPayload($transactionRow, false),
+          'obligation' => $this->buildObligationSummaryPayload($obligation),
+          'auditId' => $auditId,
+        ]);
+      }
+
+      // 9. the before snapshot keeps the previous canonical badge (pending/posted/corrected)
+      $before = $this->buildJamaahPaymentSnapshot($lockedPayment);
+
+      // 10. the row is never deleted; only its status becomes rejected
+      $update = $this->conn->prepare(
+        'UPDATE payment_transactions
+          SET status = :status
+          WHERE id = :transaction_id'
+      );
+      $update->bindValue(':status', self::PAYMENT_STATUS_REJECTED, PDO::PARAM_STR);
+      $update->bindValue(':transaction_id', (int) $transactionId, PDO::PARAM_INT);
+      $update->execute();
+
+      // 11. rejected money leaves the paid total, so the obligation is re-derived
+      $updatedObligation = $this->syncObligationStatus($obligationId, 'rejectJamaahPayment()');
+
+      $transactionRow = $this->fetchJamaahPaymentRow($transactionId);
+
+      if ($transactionRow === null) {
+        throw new RuntimeException('rejectJamaahPayment(): rejected payment could not be read back');
+      }
+
+      // 12. one reject audit row: jamaah zone, TRX reference, cancelled after snapshot
+      $auditId = $this->insertFinanceAuditLog(
+        $context,
+        self::AUDIT_ACTION_REJECT,
+        self::AUDIT_ENTITY_JAMAAH_PAYMENT,
+        (int) $transactionId,
+        $this->resolveAuditReferenceNo(self::AUDIT_ENTITY_JAMAAH_PAYMENT, $transactionRow),
+        $obligation['jamaahZone'],
+        $before,
+        $this->buildJamaahPaymentSnapshot($transactionRow, false),
+        $note
+      );
+
+      // 13. the rejection only exists once the audit row commits too
+      $this->commitMutation();
+
+      $this->respond(200, 'success', 'Pembayaran jamaah berhasil ditolak.', [
+        'capabilities' => $context['capabilities'],
+        'scope' => $scope,
+        'transaction' => $this->buildRecordedJamaahPaymentPayload($transactionRow, false),
+        'obligation' => $this->buildObligationSummaryPayload($updatedObligation),
+        'auditId' => $auditId,
+      ]);
+    } catch (Throwable $e) {
+      $this->rollbackMutation();
+      $this->respondServerError('Failed to reject the jamaah payment', $e);
+    }
+  }
+
+  // =========================================================================
+  // MUTATION: OBLIGATION STATUS OVERRIDE (tasks.md §5.5, contract §10.5)
+  // =========================================================================
+
+  /**
+   * Replace one obligation status manually (contract §10.5, FR-17, FR-18, BR-08).
+   *
+   * Only `user_payment_obligations.status` and `status_note` are written. The
+   * obligation amount and every `payment_transactions` row stay frozen, so a
+   * manual `paid` may deliberately coexist with `remainingAmount > 0`. While
+   * `status_note` is non-null the derived recalculation keeps the overridden
+   * status (§0.E rule 3); there is no silent clearing.
+   *
+   * Both roles own this action, so a leader may only override an obligation
+   * whose jamaah sits in the session zone.
+   *
+   * Field order follows D15: target id + existence → status enum → forced text.
+   */
+  public function overrideObligationStatus($data)
+  {
+    // 0. a missing body must behave like an empty one, never a type error
+    $data = is_array($data) ? $data : [];
+
+    // 1. resolve the caller from the session; the scope is server-built only
+    $errors = [];
+    $context = $this->getFinanceContext([], $errors);
+    $scope = $context['scope'];
+
+    // 2. validate the target first, then the status enum and the forced note
+    $obligationId = $this->validateObligationId($data, $errors);
+    $this->assertObligationExists($obligationId, $errors);
+    $status = $this->validateObligationOverrideStatus($data, $errors);
+    $statusNote = $this->validateStatusNote($data, $errors);
+    $this->assertValidInput($errors);
+
+    try {
+      // 3. one transaction owns the override and its single audit row
+      $this->beginMutation();
+
+      // 4. lock the obligation before reading its before snapshot
+      $lockedObligation = $this->lockObligation($obligationId);
+
+      if ($lockedObligation === null) {
+        // the row disappeared between the existence check and the lock
+        $this->rollbackMutation();
+        $this->collectError($errors, 'obligationId', self::MSG_OBLIGATION_NOT_FOUND, self::VALIDATION_STAGE_TARGET);
+        $this->assertValidInput($errors);
+      }
+
+      $obligation = $this->fetchObligationContext($obligationId);
+
+      if ($obligation === null) {
+        throw new RuntimeException('overrideObligationStatus(): locked obligation could not be read back');
+      }
+
+      // 5. a leader may only override an obligation inside the session zone
+      if (
+        ($scope['zoneLocked'] ?? false) === true
+        && $this->trimOrNull($obligation['jamaahZone']) !== $this->trimOrNull($scope['zone'] ?? null)
+      ) {
+        // respond() refuses to emit with an open transaction, so close it first
+        $this->rollbackMutation();
+        $this->requireLeaderZoneMatch($scope, $obligation['jamaahZone']);
+      }
+
+      // 6. the before snapshot carries the status the API emitted until now
+      $before = $this->buildJamaahObligationSnapshot($lockedObligation, $obligation['status']);
+
+      // 7. only the manual status and its note change; amounts stay frozen
+      $update = $this->conn->prepare(
+        'UPDATE user_payment_obligations
+          SET status = :status,
+            status_note = :status_note
+          WHERE id = :obligation_id'
+      );
+      $update->bindValue(':status', $status, PDO::PARAM_STR);
+      $update->bindValue(':status_note', $statusNote, PDO::PARAM_STR);
+      $update->bindValue(':obligation_id', (int) $obligationId, PDO::PARAM_INT);
+      $update->execute();
+
+      $updatedObligation = $this->fetchObligationContext($obligationId);
+
+      if ($updatedObligation === null) {
+        throw new RuntimeException('overrideObligationStatus(): overridden obligation could not be read back');
+      }
+
+      // 8. one manual_override audit row: OPB reference, note is the statusNote
+      $auditId = $this->insertFinanceAuditLog(
+        $context,
+        self::AUDIT_ACTION_MANUAL_OVERRIDE,
+        self::AUDIT_ENTITY_JAMAAH_OBLIGATION,
+        (int) $obligationId,
+        $this->resolveAuditReferenceNo(self::AUDIT_ENTITY_JAMAAH_OBLIGATION, $lockedObligation),
+        $obligation['jamaahZone'],
+        $before,
+        $this->buildJamaahObligationSnapshot(['status_note' => $statusNote], $status),
+        $statusNote
+      );
+
+      // 9. the override only exists once the audit row commits too
+      $this->commitMutation();
+
+      $this->respond(200, 'success', 'Status kewajiban pembayaran berhasil diubah.', [
+        'capabilities' => $context['capabilities'],
+        'scope' => $scope,
+        'obligation' => $this->buildObligationSummaryPayload($updatedObligation),
+        'auditId' => $auditId,
+      ]);
+    } catch (Throwable $e) {
+      $this->rollbackMutation();
+      $this->respondServerError('Failed to override the obligation status', $e);
+    }
+  }
+
+  /**
+   * Read one pilgrim payment back with its item and recorder joined.
+   *
+   * Shared by record / update / verify / reject so the payload and the audit
+   * snapshot always read the same projection. Mutations must hold the row lock.
+   *
+   * @param int $transactionId `payment_transactions.id`
+   * @return array<string,mixed>|null
+   */
+  private function fetchJamaahPaymentRow($transactionId)
+  {
+    return $this->fetchOneRow(
+      'SELECT
+          pt.id, pt.obligation_id, pt.user_id, pt.reference_no, pt.amount_idr,
+          pt.currency, pt.original_currency, pt.original_amount, pt.exchange_rate,
+          pt.exchange_rate_date, pt.method, pt.paid_at, pt.status, pt.notes, pt.recorded_by,
+          recorder.nama_lengkap AS recorded_by_name,
+          pi.id AS payment_item_id,
+          pi.name AS payment_item_name,
+          pi.category AS payment_item_category
+        FROM payment_transactions pt
+        INNER JOIN user_payment_obligations upo ON upo.id = pt.obligation_id
+        INNER JOIN payment_items pi ON pi.id = upo.payment_item_id
+        LEFT JOIN users recorder ON recorder.id = pt.recorded_by
+        WHERE pt.id = :transaction_id
+        LIMIT 1',
+      ['transaction_id' => (int) $transactionId]
+    );
+  }
+
+  /**
+   * Re-derive one obligation status from its `verified` payments (§0.E rule 1–3).
+   *
+   * `fetchObligationContext()` sums the `verified` rows only, so `pending` and
+   * `rejected` money never counts, and `normalizeObligationStatus()` keeps an
+   * active manual override. Only a changed status is written; the amount, the
+   * `status_note`, and every transaction row stay untouched.
+   *
+   * @param int    $obligationId `user_payment_obligations.id`
+   * @param string $context      short English label for the fail-closed exception
+   * @return array<string,mixed> refreshed obligation context
+   */
+  private function syncObligationStatus($obligationId, $context)
+  {
+    // 1. read the fresh verified money after the source write
+    $obligation = $this->fetchObligationContext($obligationId);
+
+    if ($obligation === null) {
+      throw new RuntimeException($context . ': obligation could not be read back');
+    }
+
+    $derivedStatus = $this->normalizeObligationStatus(
+      $obligation['amount'],
+      $obligation['paidAmount'],
+      $obligation['storedStatus'],
+      $obligation['statusNote']
+    );
+
+    // 2. nothing moved, so nothing is written
+    if ($derivedStatus === $obligation['storedStatus']) {
+      return $obligation;
+    }
+
+    $statement = $this->conn->prepare(
+      'UPDATE user_payment_obligations
+        SET status = :status
+        WHERE id = :obligation_id'
+    );
+    $statement->bindValue(':status', $derivedStatus, PDO::PARAM_STR);
+    $statement->bindValue(':obligation_id', (int) $obligationId, PDO::PARAM_INT);
+    $statement->execute();
+
+    // 3. the response and the audit payload read the stored rows only
+    $updated = $this->fetchObligationContext($obligationId);
+
+    if ($updated === null) {
+      throw new RuntimeException($context . ': recalculated obligation could not be read back');
+    }
+
+    return $updated;
   }
 
   /**
