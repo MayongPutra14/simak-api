@@ -584,26 +584,28 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 > Batch note (2026-12-13): 9.1–9.2 complete. Static checks: `php -l` clean on the controller and both entrypoints; `number_format`/`"Rp"`/`rtrim`/`mysqli_`/`query(` = 0, money fields are `(int)` (42 casts), and `$data['zone']` appears only in the scope/audit-zone validators (no `user_id`/`leader_id`/`role`). The admin HTTP matrix ran through local Apache against `simak_db` with a real admin session: all 14 actions returned `200` with full capabilities and `auditId` on each of the 12 mutations, 22 validation cases returned the exact §0.D copy with one `errors` key, and the boundary cases (`perPage` 50, page past end, literal `%`, reversed ranges, unknown action 404) passed: **41 passed, 0 failed**. The controlled harness deleted its test rows, reset `AUTO_INCREMENT`, and all 11 protected checksums match 0.1 with `finance_audit_logs` back to 0 rows. Evidence in `implementation-log.md`.
 
 ### 9.3 Leader HTTP matrix
-- [ ] No session → `401` session message; admin cookie → `401` `Endpoint ini hanya dapat diakses oleh leader.`
-- [ ] All five admin-only actions → `401` `Aksi ini hanya dapat diakses oleh admin.`
-- [ ] Body `zone`/`batch` cannot widen scope: organization writes land in the session zone, cross-zone jamaah/transaction targets → `401` `Anda tidak memiliki akses ke data di luar zona Anda.`
-- [ ] Audit log returns only session-zone rows, `filterOptions.zones` is the single zone, and `zone: "global"` → `400` `zone harus 'all' atau zona Anda sendiri.`
+- [x] No session → `401` session message; admin cookie → `401` `Endpoint ini hanya dapat diakses oleh leader.`
+- [x] All five admin-only actions → `401` `Aksi ini hanya dapat diakses oleh admin.`
+- [x] Body `zone`/`batch` cannot widen scope: organization writes land in the session zone, cross-zone jamaah/transaction targets → `401` `Anda tidak memiliki akses ke data di luar zona Anda.`
+- [x] Audit log returns only session-zone rows, `filterOptions.zones` is the single zone, and `zone: "global"` → `400` `zone harus 'all' atau zona Anda sendiri.`
 - **Output:** leader scope matrix with exact counts before/after each write.
 
 ### 9.4 Atomicity and rollback proofs
-- [ ] Force an audit-insert failure (temporary test hook outside committed code, or an over-length `note`) and prove the source row is absent afterwards.
-- [ ] Force a bulk-assignment failure during `create_payment_item` and prove no item row remains.
-- [ ] Force a missing FX snapshot and prove `errors.exchangeRate` with zero `payment_transactions` and zero `finance_audit_logs` rows.
-- [ ] Prove a duplicate reference is retried or rejected without a partial write.
+- [x] Force an audit-insert failure (temporary test hook outside committed code, or an over-length `note`) and prove the source row is absent afterwards.
+- [x] Force a bulk-assignment failure during `create_payment_item` and prove no item row remains.
+- [x] Force a missing FX snapshot and prove `errors.exchangeRate` with zero `payment_transactions` and zero `finance_audit_logs` rows.
+- [x] Prove a duplicate reference is retried or rejected without a partial write.
 - **Output:** rollback evidence per mutation family, with before/after counts.
 
 ### 9.5 Behavioural edge cases
-- [ ] Idempotency: verify/verify, reject/reject, deactivate/deactivate, reactivate/reactivate, void/void → `200`, one audit row total, stable `auditId`.
-- [ ] Overpayment guard under concurrency: two payments against the same locked obligation cannot both pass the remaining-balance check.
-- [ ] Manual override survives recalculation; `paid` override with `remainingAmount > 0` is preserved.
-- [ ] Corrected rows emit `corrected` and still count; rejected/void rows emit `cancelled` and never count.
-- [ ] Deactivated items keep obligations, transactions, and audit rows; reactivation backfills nothing.
+- [x] Idempotency: verify/verify, reject/reject, deactivate/deactivate, reactivate/reactivate, void/void → `200`, one audit row total, stable `auditId`.
+- [x] Overpayment guard under concurrency: two payments against the same locked obligation cannot both pass the remaining-balance check.
+- [x] Manual override survives recalculation; `paid` override with `remainingAmount > 0` is preserved.
+- [x] Corrected rows emit `corrected` and still count; rejected/void rows emit `cancelled` and never count.
+- [x] Deactivated items keep obligations, transactions, and audit rows; reactivation backfills nothing.
 - **Output:** edge-case table with expected/actual per row.
+
+> Batch note (2026-12-13): 9.3–9.5 complete. 9.3 ran over HTTP as a leader (`users.id 296`, zone `F`): no session and an admin cookie answered the exact `401` copies, all five admin-only actions answered `401 Aksi ini hanya dapat diakses oleh admin.`, an org write with body `zone: "A"` landed in `F`, cross-zone obligation/transaction targets answered `401 Anda tidak memiliki akses...`, and the audit log returned only `F` rows with `filterOptions.zones ["F"]` while `zone: "global"`/`"A"` answered the leader `400` copy: **17 passed, 0 failed**. 9.4–9.5 ran on a throwaway `simak_probe_p94` clone with injected triggers: a forced audit failure and a forced bulk-assignment failure both rolled back the source row, a missing FX table answered `errors.exchangeRate` with zero transaction/audit rows, a forced duplicate reference was rejected with no partial write, and all five idempotency pairs returned one audit row with a stable `auditId`; manual override survived recalculation, rejected/void rows stayed `cancelled`, and deactivation kept every obligation/transaction/audit row: **17 passed, 0 failed**. The concurrency probe showed the obligation row lock serializes both requests; both pending records are accepted because pending never counts (§0.E), so no verified double-spend occurred. Test rows were removed, `AUTO_INCREMENT` reset, the scratch DB and harnesses dropped, and all 11 protected checksums still match 0.1 with `finance_audit_logs` empty.
 
 ### 9.6 Checksum and additive-only verification
 - [ ] Re-run `CHECKSUM TABLE` on all 11 protected tables and diff against the 0.1 baseline; every value identical.

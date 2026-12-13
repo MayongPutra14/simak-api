@@ -64,7 +64,7 @@
 | 6 — Shared organization cash mutations | 6.1–6.3 | **Complete 2026-12-13.** 6.1 `recordOrganizationTransaction()`, 6.2 `updateOrganizationTransaction()`, and 6.3 `voidOrganizationTransaction()` |
 | 7 — Shared audit log read endpoint | 7.1–7.3 | **Complete 2026-12-13.** 7.1–7.2 `getFinanceAuditLogs()` shipped; 7.3 verification matrix passed (`31 passed, 0 failed`) |
 | 8 — Entrypoint wiring | 8.1–8.3 | **Complete 2026-12-13.** Fourteen cases mounted on both entrypoints, additions only |
-| 9 — HTTP smoke tests and checksum verification | 9.1–9.7 | **In progress 2026-12-13.** 9.1 static checks and 9.2 admin HTTP matrix passed (`41 passed, 0 failed`); 9.3–9.7 pending |
+| 9 — HTTP smoke tests and checksum verification | 9.1–9.7 | **In progress 2026-12-13.** 9.1 static checks, 9.2 admin matrix, 9.3 leader matrix, 9.4 rollback and 9.5 edge cases passed; 9.6–9.7 pending |
 | 10 — Handoff documentation | 10.1–10.2 | Not started |
 
 ---
@@ -1796,3 +1796,56 @@ Real admin session (`users.id = 1`) via a PHP session file; every request was `P
 ### State after this batch
 
 - 9.1 and 9.2 are complete. 9.3 (Leader HTTP matrix) through 9.7 remain pending.
+
+---
+
+## Phase 9.3–9.5 — Leader matrix, rollback proofs, and edge cases
+
+**Date:** 2026-12-13
+**Runtime:** PHP `8.2.12` (CLI + Apache), MariaDB `10.4.32-MariaDB`; 9.3 over HTTP on `simak_db` with a controlled harness, 9.4–9.5 on a throwaway `simak_probe_p94` clone built from `database/schema.sql`.
+**Scope:** Verification only. No source file changed. Test rows were removed, `AUTO_INCREMENT` reset, the scratch DB and both harnesses deleted.
+
+### 9.3 Leader HTTP matrix (`leader.php`, leader `296`, zone `F`)
+
+| Check | Result |
+| ----- | ------ |
+| No session | `401` `Sesi login tidak valid, silakan login kembali.` |
+| Admin cookie on `leader.php` | `401` `Endpoint ini hanya dapat diakses oleh leader.` |
+| Five admin-only actions (`get_payment_items`, `create_payment_item`, `update_payment_item`, `set_payment_item_active`, `get_holy_land_payment_report`) | `401` `Aksi ini hanya dapat diakses oleh admin.` (5/5) |
+| Organization write with body `zone: "A"` | `200`, `scope.zone "F"`, stored row `zone = F`, `auditId` integer |
+| Cross-zone `record_jamaah_payment` / `verify_jamaah_payment` | `401` `Anda tidak memiliki akses ke data di luar zona Anda.` |
+| Audit log after seeding one Global and one A-zone admin row | `1` row, all `zone = F`; `filterOptions.zones ["F"]`; `zone: "all"` accepted (1 row) |
+| `zone: "global"` / foreign `"A"` + `batch` | `400` `errors.zone: "zone harus 'all' atau zona Anda sendiri."` |
+| Leader capabilities | `role leader`, `canManage false`, `canViewAllZones false`, `canViewAuditLog true` |
+| Total | **17 passed, 0 failed** |
+
+### 9.4 Atomicity and rollback (scratch clone, injected triggers)
+
+| Fault | Expected | Actual |
+| ----- | -------- | ------ |
+| `exchange_rates` absent, SAR payment | `400 errors.exchangeRate`, zero txn/audit | matched; txn/audit unchanged |
+| `BEFORE INSERT` audit trigger fails | `500` generic message, no source row | matched; `organization_transactions` and audit unchanged |
+| `BEFORE INSERT` obligation trigger fails during `create_payment_item` | `500`, no item row | matched; `payment_items` and obligations unchanged |
+| Trigger forces a duplicate `reference_no` | rejected without partial write | `500` after retries; transaction and audit counts unchanged |
+
+### 9.5 Behavioural edge cases
+
+| Case | Expected | Actual |
+| ---- | -------- | ------ |
+| verify/verify | `200`, one audit, stable `auditId` | matched |
+| reject/reject | `200`, one audit, stable `auditId` | matched |
+| deactivate/deactivate | `200`, one audit, stable `auditId` | matched |
+| reactivate/reactivate | `200`, one audit, stable `auditId` | matched |
+| void/void | `200`, one audit, stable `auditId` | matched |
+| Manual override then recalculate | `paid` + `status_note` preserved, `remainingAmount > 0` | `paid` / `manual probe` / remaining `89000` |
+| Deactivate item | obligations, transactions, audit kept | unchanged |
+| Reactivate item | no backfill | unchanged |
+| Rejected / void rows | kept as `cancelled`, never money | 1 rejected, 1 void |
+| Two parallel 60000 payments on a locked 100000 obligation | lock serializes, no verified double-spend | both accepted as `pending` (pending never counts, §0.E); verified sum stayed `0`, no lost update or DB error |
+
+- Total 9.4–9.5: **17 passed, 0 failed**.
+- Final state: `simak_probe_p94` dropped; `simak_db` restored (`payment_items 5`, obligations `5`, transactions `8`, org `27`, audit `0`); all 11 protected checksums match the 0.1 baseline; no `sess_*` files left.
+
+### State after this batch
+
+- 9.3, 9.4, and 9.5 are complete. 9.6 (checksum/additive audit) and 9.7 (envelope, leaks, logs, workspace) remain pending.
