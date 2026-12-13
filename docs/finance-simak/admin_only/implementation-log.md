@@ -62,7 +62,7 @@
 | 4 — Admin-only Holy Land payment report | 4.1–4.3 | **Complete 2026-12-12.** 4.1 aggregates, 4.2 transaction/obligation blocks, and 4.3 no-double-count/reconciliation proof |
 | 5 — Shared pilgrim payment and obligation mutations | 5.1–5.5 | **Complete 2026-12-13.** 5.1 `recordJamaahPayment()` IDR path, 5.2 SAR/FX path, 5.3 `updateJamaahPayment()`, 5.4 verify/reject, and 5.5 `overrideObligationStatus()` |
 | 6 — Shared organization cash mutations | 6.1–6.3 | **Complete 2026-12-13.** 6.1 `recordOrganizationTransaction()`, 6.2 `updateOrganizationTransaction()`, and 6.3 `voidOrganizationTransaction()` |
-| 7 — Shared audit log read endpoint | 7.1–7.3 | **In progress 2026-12-13.** 7.1–7.2 `getFinanceAuditLogs()` shipped; 7.3 matrix pending |
+| 7 — Shared audit log read endpoint | 7.1–7.3 | **Complete 2026-12-13.** 7.1–7.2 `getFinanceAuditLogs()` shipped; 7.3 verification matrix passed (`31 passed, 0 failed`) |
 | 8 — Entrypoint wiring | 8.1–8.3 | Not started |
 | 9 — HTTP smoke tests and checksum verification | 9.1–9.7 | Not started |
 | 10 — Handoff documentation | 10.1–10.2 | Not started |
@@ -1681,3 +1681,44 @@ The response carries `capabilities`, `scope`, `transaction` (§10.1 keys), `obli
 
 1. Phase 7.3 — the audit verification matrix (counts per filter, WIB `todayActivities`, `beforeValues: null` only on create).
 2. Phase 8 remains the first entrypoint change and stays additions-only.
+
+---
+
+## Phase 7.3 — Audit verification matrix (closing Phase 7)
+
+**Date:** 2026-12-13
+**Runtime:** PHP `8.2.12` (CLI), MariaDB `10.4.32-MariaDB`; throwaway `simak_probe_p73` built from `database/schema.sql`, dropped after the probe; `simak_db` read for `CHECKSUM TABLE` and a row count only.
+**Scope:** Verification only. No code change: the matrix found no discrepancy, so `controllers/AdminLeaderFinanceController.php` was not modified. No schema, entrypoint, or frozen file changed.
+
+### Probe fixture
+
+- 14 `finance_audit_logs` rows on `simak_probe_p73`: all 9 `action_type` values (`create`, `update`, `correct`, `manual_override`, `deactivate`, `reactivate`, `verify`, `reject`, `void`), all 4 `entity_type` values, zones `NULL` (Global) + `A`–`F`, and WIB dates today, yesterday, and 2/5/10 days ago.
+- Users: admin `1` (`Ahmad Fauzi`, zone `A`), leader `2` (`Siti Leader`, zone `B`). `before_values` is `NULL` on the 3 `create` rows and a JSON object on the other 11.
+- Each case ran in its own CLI process with `$_SERVER['SCRIPT_FILENAME']` set to `admin.php` / `leader.php` and a session user id; expected counts came from an independent reference filter over the raw seeded rows, not from controller code.
+
+### Verification
+
+| Check | Result |
+| ----- | ------ |
+| CLI assertion matrix (`simak_probe_p73`) | `31 passed, 0 failed` |
+| Admin visibility | 14 rows; zones seen `A,B,C,D,E,F,global`; every Global row has `zone: null` and `zoneLabel: "Global"` |
+| Admin `filterOptions.zones` | `["global","A","B","C","D","E","F"]` |
+| Leader visibility (zone `B`) | 2 rows, both `B`, zero Global; `filterOptions.zones ["B"]` |
+| Leader zone handling | `zone: "all"` and `"B"` accepted (same 2 rows); `"global"` and foreign `"A"` → `400` with exactly `errors.zone: "zone harus 'all' atau zona Anda sendiri."` |
+| Summary (admin all) | `totalActivities 14`, `todayActivities 4`, `changeActivities 8`, `entityTypeCount 4` |
+| Summary (leader all) | `totalActivities 2`, `todayActivities 1`, `changeActivities 1`, `entityTypeCount 2` |
+| `zone` filter | `global` 3, `A` 2, `F` 1 (each with its own today/change/entity-type counts) |
+| `entityType` filter | `jamaah_payment` 3 (admin), `organization_transaction` 1 (leader) |
+| `actionType` filter | `create` 3, `verify` 2 (admin) |
+| `search` | actor `Siti` 1, reference `REF-0007` 1 |
+| Date ranges | today 4 (admin) / 1 (leader); 5-days-ago..yesterday 8; 2-days-ago..yesterday 6 |
+| Combined + pagination | `zone B + actionType void` 1; `page 2 / perPage 5` 5 items with `total 14`, `totalPages 3` |
+| `beforeValues` / `afterValues` | `null` only on the 3 `create` rows; the 11 other rows have both JSON objects and an array `changedKeys`; `changedKeys []` on every create |
+| 11 baseline checksums in `simak_db` | all 11 match the 0.1 baseline (`app_settings 2010996451`, `attendances 402448775`, `events 1814920635`, `keberangkatan 2731923509`, `landing_sections 3603662873`, `users 4201796024`, `payment_items 2942867016`, `user_payment_obligations 3542475513`, `payment_transactions 140080092`, `exchange_rates 4050221879`, `organization_transactions 1101286274`) |
+| `finance_audit_logs` in `simak_db` | still `0` rows |
+| Scratch hygiene | `simak_probe_p73` dropped, probe scripts deleted, `SHOW DATABASES LIKE 'simak%'` → only `simak_db` |
+
+### State after this batch
+
+- **Phase 7 is closed.** `getFinanceAuditLogs()` is complete and verified but not mounted yet, so over HTTP it still falls through to the legacy `404` until Phase 8.
+- Phase 8 is next: additive entrypoint wiring on `api/admin.php` and `api/leader.php`.

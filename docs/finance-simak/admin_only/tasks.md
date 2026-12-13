@@ -533,10 +533,12 @@ Existing Phase 1 constants (`MSG_SESSION_INVALID`, `MSG_ADMIN_ONLY`, `MSG_LEADER
 - **Output:** contract §11.1 payload; no stored value is rewritten on read.
 
 ### 7.3 Audit verification matrix
-- [ ] Prove admin sees Global and all six zones, leader sees one zone and zero Global rows.
-- [ ] Prove `summary` moves with filters and that `todayActivities` uses the current WIB date.
-- [ ] Prove `beforeValues: null` appears only on create rows and every other row has both snapshots.
+- [x] Prove admin sees Global and all six zones, leader sees one zone and zero Global rows.
+- [x] Prove `summary` moves with filters and that `todayActivities` uses the current WIB date.
+- [x] Prove `beforeValues: null` appears only on create rows and every other row has both snapshots.
 - **Output:** matrix in the log with exact counts per filter.
+
+> Batch note (2026-12-13): **Phase 7 closed** by 7.3. A throwaway `simak_probe_p73` database built from `database/schema.sql` was seeded with 14 audit rows spanning all 9 `action_type` values, all 4 `entity_type` values, zones `NULL` (Global) + `A`–`F`, and today's WIB date plus 1/2/5/10-day-old WIB dates; 31 CLI assertions passed with zero failures. Admin `all` = 14 rows with `filterOptions.zones ["global","A","B","C","D","E","F"]` and Global rows at `zone: null` / `zoneLabel: "Global"`; Leader (zone `B`) = 2 rows, both `B`, zero Global, `filterOptions.zones ["B"]`, and `zone: "global"` / foreign `"A"` answer `400` `zone harus 'all' atau zona Anda sendiri.`. `summary` matched an independent reference for 19 filter scenarios (`zone`, `entityType`, `actionType`, actor/reference `search`, today and multi-day ranges, combined filters, pagination), `todayActivities` counted the current WIB date, `beforeValues: null` appeared on the 3 `create` rows only, and the 11 other rows carried both snapshot objects with derived `changedKeys` (`[]` on create). No discrepancy was found, so the controller was not modified; the probe database and scripts were dropped/deleted and all 11 protected checksums still match the 0.1 baseline with `finance_audit_logs` still empty in `simak_db`. Evidence in `implementation-log.md`.
 
 ---
 
