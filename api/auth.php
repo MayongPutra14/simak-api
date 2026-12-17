@@ -1,10 +1,14 @@
 <?php
 // api/auth.php
-// Shared session helpers for endpoints that require a verified login.
+// Compatibility bridge from legacy session helpers to the auth middleware.
+// Legacy PHP session support is removed in Phase 8.
+
+require_once __DIR__ . '/../config/config.php';
+
+use Simak\Auth\AuthMiddleware;
 
 /**
- * Start the API session with cookie settings that work for the local
- * frontend (same-site) and for HTTPS deployments (cross-site).
+ * Start the legacy PHP session with deployment-aware cookie settings.
  */
 function startApiSession(): void
 {
@@ -28,31 +32,23 @@ function startApiSession(): void
 }
 
 /**
- * Resolve the logged-in user from the session, refreshing role/zone from
- * the database so stale session data cannot grant access.
+ * Resolve the authenticated user through the auth middleware.
+ * Returns the legacy user shape used by existing controllers, or null.
  *
  * @return array{id:int,nama_lengkap:string,role:?string,zona:?string}|null
  */
 function getAuthenticatedUser(PDO $conn): ?array
 {
-  startApiSession();
+  $context = (new AuthMiddleware($conn))->authenticate();
 
-  $userId = $_SESSION['user_id'] ?? null;
-  if (empty($userId)) {
+  if ($context === null) {
     return null;
   }
 
-  $stmt = $conn->prepare("SELECT id, nama_lengkap, role, zona FROM users WHERE id = ? LIMIT 1");
-  $stmt->execute([$userId]);
-  $user = $stmt->fetch(PDO::FETCH_ASSOC);
-
-  if (!$user) {
-    unset($_SESSION['user_id'], $_SESSION['role'], $_SESSION['zona']);
-    return null;
-  }
-
-  $_SESSION['role'] = $user['role'];
-  $_SESSION['zona'] = $user['zona'];
-
-  return $user;
+  return [
+    'id' => $context['userId'],
+    'nama_lengkap' => $context['fullName'],
+    'role' => $context['role'],
+    'zona' => $context['zone'],
+  ];
 }

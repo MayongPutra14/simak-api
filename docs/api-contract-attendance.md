@@ -1,6 +1,6 @@
 # API Contract — Attendance (Absensi)
 
-**Status:** Proposed — pending agreement with the backend repository (`htdocs`).
+**Status:** Updated for Security Update Phase 4 — protected `user.php` actions resolve the caller through the centralized Bearer JWT auth middleware (legacy `PHPSESSID` is a temporary fallback only); authentication failures return `401`, authorization failures return `403`.
 **Owner of this document:** frontend repo (`simak_haji`).
 **Feature reference:** `docs/prd-attendance-recap-en.md` §5–§7, `docs/task.md` Phase 3.
 **Scope of this document:** the contract the frontend **already** expects. It describes what the
@@ -30,36 +30,25 @@ change to the page, components, or helpers.
 The endpoint is a single file, multiplexed by `body.action`. This mirrors
 `get_profile`, `get_events`, `submit_attendance`, etc.
 
-### 1.1 Auth: current reality vs. required target
+### 1.1 Auth (Security Update Phase 4)
 
-**Current reality (verified in code):**
+- Protected `user.php` actions (including `get_my_attendance` and `submit_attendance`) use the
+  centralized auth middleware: `Authorization: Bearer <accessToken>` is validated (JWT signature,
+  claims, expiry, active DB session), then the current user, role, and zone are loaded from `users`.
+- The backend never trusts `user_id` / `userId` from the body as proof of identity. A claimed
+  identity that differs from the authenticated context is rejected with HTTP `403`.
+- During Phases 4–7, when `AUTH_LEGACY_SESSION_FALLBACK=true` and no `Authorization` header is
+  present, the middleware temporarily accepts the legacy `PHPSESSID` session cookie. Any
+  `Authorization` header is authoritative and never falls back.
+- HTTP `401` is used for missing/invalid authentication; HTTP `403` for authorization denial
+  (role not `user`, cross-user target, leader missing zone/cross-zone).
 
-- `src/utils/user/api.js` creates axios with only `Content-Type: application/json`.
-- There are **no** request interceptors, no `Authorization` header, no `withCredentials`
-  anywhere in `src/`. Authentication is de-facto carried by `localStorage.user_data` plus a
-  client-supplied `user_id` in every payload.
-- `login.php` returns the user object that is persisted as `user_data`; the frontend does not
-  read or forward a token.
-
-**Required target (backend must implement, PRD §7.4 and §10.1):**
-
-- The backend **must not trust** `user_id` from the body as proof of identity. It must resolve
-  the caller from a server-side session cookie (`PHPSESSID`) or a bearer/API token, then compare
-  it to `user_id`.
-- If the resolved identity is role `user`, the endpoint must return **only that user's** records.
-  A `user_id` that differs from the session identity must not be honoured (return `status:
-  'failed'` with a clear message, or ignore `user_id` entirely and use the session id).
-- Until the backend issues a token, cookie-based PHP sessions are the least disruptive option:
-  the browser sends `PHPSESSID` automatically once `login.php` starts a session. If a token is
-  introduced instead, the frontend needs a follow-up change (`Authorization: Bearer <token>`),
-  which is **not** part of this contract yet.
-
-Request headers the backend should expect today:
+Request headers the backend expects:
 
 ```
 POST /simak_api/api/user.php HTTP/1.1
 Content-Type: application/json
-Cookie: PHPSESSID=...            # only if the backend uses PHP sessions
+Authorization: Bearer <accessToken>
 ```
 
 ---
@@ -137,19 +126,12 @@ Used for any application-level failure (invalid session, not a congregant, query
 | `status` | `"failed"` \| `"error"` | no | Both are handled identically by the hook. |
 | `message` | `string` | yes | Shown verbatim in the error state, so it must be **Indonesian and user-facing**. Falls back to `"Gagal memuat riwayat absensi."` when omitted. |
 
-### 2.4 HTTP status codes — important
+### 2.4 HTTP status codes
 
-The hook's `catch` block uses `error.message` (the axios message), **not**
-`error.response.data.message`. Therefore:
-
-- Application failures should return **HTTP 200** with `status: "failed" | "error"` inside the
-  body, which is what the rest of this codebase already does. The Indonesian message then
-  reaches the UI.
-- If the backend returns `4xx`/`5xx`, axios throws and the UI shows a generic string such as
-  `"Request failed with status code 500"`. The error state still renders and retry works, but
-  the copy is wrong. If auth must fail with `401`, accept that Phase 3 will need response-to-
-  message mapping in `src/utils/user/api.js`. Do not silently return `200` for an unauthenticated
-  caller: pick one strategy and document it in the backend repo.
+- Missing/invalid/expired authentication → HTTP `401` with `{"status":"failed","message":"Sesi login tidak valid, silakan login kembali."}`.
+- Authorization denial (non-`user` role, another user's `user_id`) → HTTP `403` with `{"status":"failed","message":"..."}`.
+- Remaining application failures (bad payload, query error) keep HTTP `200` with `status: "failed" | "error"` in the body, preserving the existing frontend render behavior.
+- Never silently return `200` for an unauthenticated caller in a way that bypasses auth checks.
 
 ---
 
@@ -299,8 +281,8 @@ display the wrong hour.
 ### 5.7 Region / role scope
 
 For this endpoint the scope is always the authenticated congregant. Regional scoping applies to
-the admin/leader endpoints (appendix). The backend must reject a congregant session calling
-admin/leader actions (return `status: 'failed'` with an Indonesian message).
+the admin/leader endpoints (appendix). The backend rejects a non-`user` session calling
+admin/leader actions (HTTP `403` with an Indonesian message).
 
 ### 5.8 No server-side filtering or pagination yet
 
@@ -321,15 +303,15 @@ changed to consume `stats` from the server. Do not paginate `data` under this co
 
 ## 6. Backend acceptance checklist
 
-- [ ] `POST user.php` with `action: "get_my_attendance"` returns HTTP 200 and the envelope in §2.2.
+- [ ] `POST user.php` with `action: "get_my_attendance"` and a valid Bearer token returns HTTP 200 and the envelope in §2.2.
 - [ ] `data` is always an array, `[]` for a congregant with no completed events.
 - [ ] `data[].status` is only `"hadir"` or `"absen"`.
 - [ ] `data[].eventDate` is `YYYY-MM-DD`; `checkInTime` is `HH:mm` in WIB or `null`.
 - [ ] `data[].id` is unique; `(user_id, event_id)` has no duplicates.
 - [ ] Completed events only; absent rows exist for non-scanners, including late registrants.
-- [ ] `user_id` from the body is validated against the session; another user's records are never returned.
+- [ ] `user_id` from the body is validated against the authenticated context; another user's records are never returned (`403`).
 - [ ] Failure messages are Indonesian and arrive in the body (`status: "failed" | "error"`).
-- [ ] A revoked/invalid session cannot obtain data (document the chosen 200-vs-401 strategy).
+- [ ] A revoked/invalid session returns HTTP `401`; wrong role / cross-user `user_id` returns HTTP `403`.
 
 ---
 

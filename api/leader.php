@@ -24,12 +24,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
   exit();
 }
 
-// LOGGER / HISTORY REQUEST
-require_once __DIR__ . '/logger.php';
+// SHARED BOOTSTRAP (config, logger, auth helpers)
+require_once __DIR__ . '/middleware.php';
 logIncomingRequest();
-
-// SESSION HELPERS
-require_once __DIR__ . '/auth.php';
 
 // LOAD DATABASE CONNECTION & CONTROLLER
 require_once __DIR__ . '/koneksi.php';
@@ -51,6 +48,10 @@ $leaderController = new LeaderController($conn);
 
 // initialize the shared finance controller (same connection, read-only actions)
 $adminLeaderFinanceController = new AdminLeaderFinanceController($conn);
+
+// REQUIRE LEADER AUTHENTICATION AND ASSIGNED ZONE
+$auth = new \Simak\Auth\AuthMiddleware($conn);
+$auth->requireLeaderZone('Akun leader belum memiliki zona yang ditetapkan. Hubungi admin.');
 
 // READ REQUEST PAYLOAD (JSON & FORM-DATA)
 $json = file_get_contents('php://input');

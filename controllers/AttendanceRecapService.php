@@ -9,14 +9,14 @@
  * resolves its own role before delegating.
  *
  * Rules implemented here (docs/api-contract-admin-leader-attendance.md):
- * - The caller is resolved from the PHP session; body `zone` / `leader_id` /
+ * - The caller is resolved from the auth middleware; body `zone` / `leader_id` /
  *   `user_id` never change the authenticated identity or widen the scope.
  * - Absent rows are derived at query time from
  *   `completed events x jamaah in scope LEFT JOIN attendances`. The legacy
  *   `attendances` table only stores successful scans, so no schema change is
  *   needed to count absences.
- * - Every application failure is HTTP 200 with status "failed" and an
- *   Indonesian, user-facing message.
+ * - Application failures are HTTP 200 with status "failed" and an Indonesian
+ *   message; authentication failures use 401 and authorization failures use 403.
  */
 
 require_once __DIR__ . '/../api/auth.php';
@@ -131,13 +131,12 @@ class AttendanceRecapService
   // =========================================================================
 
   /**
-   * Private helper to return a JSON response. Attendance endpoints always use
-   * HTTP 200, including failures, so the frontend can render the Indonesian
-   * message instead of a generic axios error.
+   * Private helper to return a JSON response. Application failures use HTTP
+   * 200; authentication (401) and authorization (403) failures set the status.
    */
-  private function respond($statusText, $message, $data = null)
+  private function respond($statusText, $message, $data = null, $statusCode = 200)
   {
-    http_response_code(200);
+    http_response_code($statusCode);
 
     $payload = [
       'status' => $statusText,
@@ -153,9 +152,8 @@ class AttendanceRecapService
   }
 
   /**
-   * Resolve the logged-in user from the session and enforce the expected role.
-   * Role and zone are refreshed from the database by getAuthenticatedUser(),
-   * so stale session data cannot grant access.
+   * Require an authenticated caller and enforce the expected role.
+   * Identity, role, and zone come from the verified token context.
    *
    * @param string $expectedRole
    * @return array{id:int,role:string,zone:?string}
@@ -163,29 +161,29 @@ class AttendanceRecapService
   private function resolveScope($expectedRole)
   {
     try {
-      $authUser = getAuthenticatedUser($this->conn);
+      $context = (new \Simak\Auth\AuthMiddleware($this->conn))->authenticate();
     } catch (Throwable $e) {
       error_log('Failed to resolve attendance session: ' . $e->getMessage());
-      $this->respond('failed', 'Gagal memvalidasi sesi login. Silakan coba lagi.');
+      $this->respond('failed', 'Gagal memvalidasi sesi login. Silakan coba lagi.', null, 500);
     }
 
-    if (!$authUser) {
-      $this->respond('failed', 'Sesi login tidak valid, silakan login kembali.');
+    if (!$context) {
+      $this->respond('failed', 'Sesi login tidak valid, silakan login kembali.', null, 401);
     }
 
-    if (($authUser['role'] ?? '') !== $expectedRole) {
-      $this->respond('failed', 'Anda tidak memiliki akses ke halaman ini.');
+    if (($context['role'] ?? '') !== $expectedRole) {
+      $this->respond('failed', 'Anda tidak memiliki akses ke halaman ini.', null, 403);
     }
 
-    $zone = trim((string) ($authUser['zona'] ?? ''));
+    $zone = trim((string) ($context['zone'] ?? ''));
     $zone = $zone === '' ? null : strtoupper($zone);
 
     if ($expectedRole === 'leader' && $zone === null) {
-      $this->respond('failed', 'Zona belum ditetapkan. Silakan hubungi admin.');
+      $this->respond('failed', 'Zona belum ditetapkan. Silakan hubungi admin.', null, 403);
     }
 
     return [
-      'id' => (int) $authUser['id'],
+      'id' => (int) $context['userId'],
       'role' => $expectedRole,
       'zone' => $zone,
     ];
@@ -494,7 +492,7 @@ class AttendanceRecapService
     $isAllZoneEvent = $isJamaahEvent || $eventZone === '' || $eventZone === 'UMUM';
 
     if ($scope['role'] === 'leader' && !$isAllZoneEvent && $eventZone !== $scope['zone']) {
-      $this->respond('failed', 'Anda tidak memiliki akses ke kegiatan di luar zona Anda.');
+      $this->respond('failed', 'Anda tidak memiliki akses ke kegiatan di luar zona Anda.', null, 403);
     }
 
     // 3. NORMALISE FILTERS
@@ -672,7 +670,7 @@ class AttendanceRecapService
     $jamaahZone = strtoupper(trim((string) ($jamaah['zona'] ?? '')));
 
     if ($scope['role'] === 'leader' && $jamaahZone !== $scope['zone']) {
-      $this->respond('failed', 'Anda tidak memiliki akses ke data jamaah di luar zona Anda.');
+      $this->respond('failed', 'Anda tidak memiliki akses ke data jamaah di luar zona Anda.', null, 403);
     }
 
     // 3. NORMALISE FILTERS

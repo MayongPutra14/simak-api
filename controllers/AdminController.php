@@ -1,5 +1,7 @@
 <?php
 
+use Simak\Auth\AuthMiddleware;
+
 require_once __DIR__ . '/AttendanceRecapService.php';
 
 class AdminController
@@ -65,8 +67,12 @@ class AdminController
   // update password
   public function updatePassword($requestData)
   {
-    // extract input parameters from request payload
-    $user_id = $requestData['user_id'] ?? '';
+    // identity comes from the verified token session, never the payload
+    $authUser = AuthMiddleware::current();
+    if (!$authUser || ($authUser['role'] ?? null) !== 'admin') {
+      return $this->response(401, "failed", "Sesi login tidak valid, silakan login kembali.");
+    }
+    $user_id = $authUser['userId'] ?? '';
     $password_baru = $requestData['newPassword'] ?? '';
 
     // validate required fields

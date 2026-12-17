@@ -1,6 +1,6 @@
 # API Contract — Admin-Only Finance, Writes & Audit Trail (Phase 2)
 
-**Status:** Phase 2 contract — admin-only pages, role-scoped mutations, and the shared audit log.
+**Status:** Phase 2 contract — admin-only pages, role-scoped mutations, and the shared audit log. Updated for Security Update Phase 4: protected actions use the Bearer JWT middleware (401 authentication, 403 authorization); legacy `PHPSESSID` remains a temporary transition fallback only.
 **Audience:** PHP backend and React frontend.
 **Sources:** `prd-finance-feture-en-v2.md` §5–§8; the three designs in `docs/finance-simak/admin_only/designs/`; `docs/finance-simak/admin-leader/documents/admin-leader-docs-api-v1.md`; `docs/finance-simak/jamaah/api-contract.md` §9.
 **Reused finance tables — do not alter:** `payment_items`, `user_payment_obligations`, `payment_transactions`, `exchange_rates`, `organization_transactions`.
@@ -32,11 +32,11 @@ Phase 2 is additive to the six Phase 1 read actions. Their names, shapes, envelo
 
 | Action | `admin.php` | `leader.php` | Leader restriction |
 | ------ | ----------- | ------------ | ------------------ |
-| `get_payment_items` | yes | no | `401` |
-| `create_payment_item` | yes | no | `401` |
-| `update_payment_item` | yes | no | `401` |
-| `set_payment_item_active` | yes | no | `401` |
-| `get_holy_land_payment_report` | yes | no | `401` |
+| `get_payment_items` | yes | no | `403` |
+| `create_payment_item` | yes | no | `403` |
+| `update_payment_item` | yes | no | `403` |
+| `set_payment_item_active` | yes | no | `403` |
+| `get_holy_land_payment_report` | yes | no | `403` |
 | `get_finance_audit_logs` | all zones + Global | session zone | `zone` forced; Global rows excluded |
 | `record_jamaah_payment` | any zone | own zone | target obligation must belong to a jamaah in the session zone |
 | `update_jamaah_payment` | any zone | own zone | same |
@@ -47,7 +47,7 @@ Phase 2 is additive to the six Phase 1 read actions. Their names, shapes, envelo
 | `update_organization_transaction` | any zone | own zone | row must be in the session zone |
 | `void_organization_transaction` | any zone | own zone | row must be in the session zone |
 
-A Leader calling an admin-only action on `leader.php` receives `401` · `Aksi ini hanya dapat diakses oleh admin.`
+A Leader calling an admin-only action on `leader.php` receives `403` · `Aksi ini hanya dapat diakses oleh admin.`
 
 ---
 
@@ -59,19 +59,19 @@ A Leader calling an admin-only action on `leader.php` receives `401` · `Aksi in
 | Body | Pure JSON object: `{ "action": "...", ...params }` |
 | Query string | Never |
 | Request header | `Content-Type: application/json` only |
-| Auth header | None — no `Authorization`, no token in body |
-| Credentials | Existing per-role axios instance with `withCredentials: true` (`PHPSESSID`) |
-| Role / zone source | PHP session only. Never trust body `userId`, `leaderId`, `zone`, or `role` for authorization |
+| Auth header | `Authorization: Bearer <accessToken>` preferred. Legacy `PHPSESSID` fallback only while `AUTH_LEGACY_SESSION_FALLBACK=true` (Phases 4–7 transition) |
+| Credentials | `withCredentials: true` for auth cookies and the temporary `PHPSESSID` fallback |
+| Role / zone source | Verified token session + fresh `users` row via centralized middleware. Never trust body `userId`, `leaderId`, `zone`, or `role` for authorization |
 | Client | Reuse `src/utils/admin/api.js` / `src/utils/leader/api.js`; no third axios client |
 
 | Guard | Response |
 | ----- | -------- |
-| No / expired session | `401` · `Sesi login tidak valid, silakan login kembali.` |
-| `admin.php` called by a non-admin | `401` · `Endpoint ini hanya dapat diakses oleh admin.` |
-| `leader.php` called by a non-leader | `401` · `Endpoint ini hanya dapat diakses oleh leader.` |
-| Leader without a session zone | `401` · `Akun leader belum memiliki zona yang ditetapkan. Hubungi admin.` |
-| Leader targets another zone | `401` · `Anda tidak memiliki akses ke data di luar zona Anda.` |
-| Leader calls an admin-only action on `leader.php` | `401` · `Aksi ini hanya dapat diakses oleh admin.` |
+| No / invalid / expired session | `401` · `Sesi login tidak valid, silakan login kembali.` |
+| `admin.php` called by a non-admin | `403` · `Endpoint ini hanya dapat diakses oleh admin.` |
+| `leader.php` called by a non-leader | `403` · `Endpoint ini hanya dapat diakses oleh leader.` |
+| Leader without a session zone | `403` · `Akun leader belum memiliki zona yang ditetapkan. Hubungi admin.` |
+| Leader targets another zone | `403` · `Anda tidak memiliki akses ke data di luar zona Anda.` |
+| Leader calls an admin-only action on `leader.php` | `403` · `Aksi ini hanya dapat diakses oleh admin.` |
 
 ---
 
@@ -138,7 +138,8 @@ Phase 2 reuses the Phase 1 scope shape. `batch` is always `"all"` on these pages
 | ---- | -------- | ------ | -------- | ---- |
 | `200` | `success` | present, never `null` | absent | Handled |
 | `400` | `failed` | absent | exactly one key | Invalid field, malformed JSON, unknown action, missing rate, overpayment |
-| `401` | `failed` | absent | absent | No session, wrong role, leader without zone, cross-zone target |
+| `401` | `failed` | absent | absent | No / invalid / expired token session |
+| `403` | `failed` | absent | absent | Wrong role, leader without zone, cross-zone target, admin-only action on `leader.php` |
 | `500` | `error` | absent | absent | DB / unexpected exception; never leaks SQL or stack traces |
 
 ```json
@@ -649,7 +650,7 @@ Rules:
 
 Every mutation:
 
-1. Resolves role and zone from the PHP session.
+1. Resolves role and zone from the verified auth middleware context.
 2. Locks the affected row (`SELECT ... FOR UPDATE`) before calculating.
 3. Writes the source table.
 4. Inserts exactly one `finance_audit_logs` row in the **same** DB transaction.
@@ -740,7 +741,7 @@ SAR / FX rules:
 Other rules:
 
 - `reference_no` is generated server-side as `TRX-YYYYMMDD-NNNN`, unique.
-- Leader: the obligation’s jamaah must be in the session zone; otherwise `401`.
+- Leader: the obligation’s jamaah must be in the session zone; otherwise `403`.
 - `amount` may not exceed `remainingAmount` → `400` `errors.amount` (`Nominal pembayaran melebihi sisa kewajiban.`).
 - The obligation row is locked so two concurrent payments cannot both pass the remaining-balance check.
 - `paidAmount` recalculates from `verified` rows only. A new `pending` row does not change money until verified, so the returned `obligation` may still show the previous `paidAmount` / `remainingAmount` / `status` (as in the example above). `verify_jamaah_payment` returns the recalculated obligation.
@@ -1165,12 +1166,12 @@ All `400` responses use `"message": "Parameter permintaan tidak valid."` plus ex
 
 | Kind | Exact message |
 | ---- | ------------- |
-| `401` no session | `Sesi login tidak valid, silakan login kembali.` |
-| `401` wrong role on `admin.php` | `Endpoint ini hanya dapat diakses oleh admin.` |
-| `401` wrong role on `leader.php` | `Endpoint ini hanya dapat diakses oleh leader.` |
-| `401` leader without zone | `Akun leader belum memiliki zona yang ditetapkan. Hubungi admin.` |
-| `401` cross-zone target | `Anda tidak memiliki akses ke data di luar zona Anda.` |
-| `401` admin-only action on `leader.php` | `Aksi ini hanya dapat diakses oleh admin.` |
+| `401` no / invalid session | `Sesi login tidak valid, silakan login kembali.` |
+| `403` wrong role on `admin.php` | `Endpoint ini hanya dapat diakses oleh admin.` |
+| `403` wrong role on `leader.php` | `Endpoint ini hanya dapat diakses oleh leader.` |
+| `403` leader without zone | `Akun leader belum memiliki zona yang ditetapkan. Hubungi admin.` |
+| `403` cross-zone target | `Anda tidak memiliki akses ke data di luar zona Anda.` |
+| `403` admin-only action on `leader.php` | `Aksi ini hanya dapat diakses oleh admin.` |
 | `500` generic | `Terjadi kesalahan pada server. Silakan coba lagi.` |
 
 ---
@@ -1276,9 +1277,9 @@ These values are snapshots written at audit time; they are display references, n
 
 ## 15. Backend acceptance checklist
 
-- [ ] All Phase 2 actions are `POST` to `admin.php` / `leader.php`, pure JSON body, no query string, no `Authorization`, `withCredentials: true`.
-- [ ] Role and zone come from the PHP session; body cannot widen either.
-- [ ] Admin-only actions on `leader.php` return `401`; Leader cross-zone targets return `401`.
+- [ ] All Phase 2 actions are `POST` to `admin.php` / `leader.php`, JSON body, no query string, `Authorization: Bearer <accessToken>` (or temporary legacy session fallback), `withCredentials: true`.
+- [ ] Role and zone come from the verified auth middleware context; body cannot widen either.
+- [ ] Admin-only actions on `leader.php` return `403`; Leader cross-zone targets return `403`.
 - [ ] Every `200` includes `capabilities`; `scope` reflects the effective server scope.
 - [ ] `writeActionsEnabled` is `true` for both roles; `canManagePaymentItems` is `true` for Admin only.
 - [ ] Every mutation returns `auditId` and inserts exactly one `finance_audit_logs` row in the same transaction.

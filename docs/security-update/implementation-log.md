@@ -390,3 +390,66 @@ Rollback: `DROP TABLE IF EXISTS `login_rate_limits`;`. No user FK (unknown accou
 - Combined HTTP suite (35/35 checks passed): login returns `csrfToken` + readable `simak_csrf` cookie; refresh rejects missing/wrong/mismatched token, untrusted/missing origin with `401` + clears both cookies and does not rotate/revoke session; valid refresh rotates and returns new `csrfToken`; Referer-only trusted origin accepted; logout rejects bad CSRF with `401` and no revocation/clear; valid logout clears both cookies and revokes session; login failure counter reset on success; 5 account failures → `429` even with correct password; unknown account throttled identically; escalation 30s → 60s → cap 900s; block expiry allows login; IP throttle after 15 failures across accounts; only 64-hex hashes stored, no raw account/IP/password values.
 - Regression: Phase 3.1 login suite re-run after changes (34/34 passed).
 - Post-test state clean: `users=180`, `user_sessions=0`, `refresh_token_history=0`, `login_rate_limits=0`; test script kept in external temp directory.
+
+---
+
+## 2026-12-17 — Phase 4: Central Authentication Middleware & Endpoint Migration (Completed)
+
+**Status:** Completed; paused for approval before Phase 5.
+**Database changes:** None. No schema/table/column changes and no `database/migrations.sql` or `database/schema.sql` edits.
+
+### Files created / modified
+
+- `src/Auth/AuthMiddleware.php` (new): centralized auth middleware. Reads `Authorization: Bearer <token>` (including `getallheaders()` fallback), validates JWT via `TokenService::validateAccessToken()`, validates active session via `SessionService::validateSession($claims['sid'])`, enforces `session.userId === claims.sub`, and loads fresh `users` data (`id`, `nama_lengkap`, `nomor_porsi`, `role`, `zona`, `gambar`, `is_completed`). Context keys: `userId`, `fullName`, `portionNumber`, `role`, `zone`, `sessionId` (`null` for legacy), `photoUrl`, `isCompleted`. Provides `current()`, `authenticate()`, `requireAuth()` (401), `requireRole()` (403), `requireLeaderZone()` (403), `reject()`.
+- `api/middleware.php` (new): shared entrypoint bootstrap loading `config/config.php` (autoload/config), `api/logger.php`, and `api/auth.php` without changing entrypoint response/CORS contracts.
+- `api/auth.php` (modified): compatibility shim; `startApiSession()` retained for legacy login/logout transition; `getAuthenticatedUser(PDO $conn)` now delegates to `AuthMiddleware::authenticate()` and returns the legacy `id`/`nama_lengkap`/`role`/`zona` shape.
+- `config/config.php` (modified): added `auth.legacy_session_fallback` from `AUTH_LEGACY_SESSION_FALLBACK` (default `false`).
+- `.env` (local, gitignored; modified): `AUTH_LEGACY_SESSION_FALLBACK=true` for Phases 4–7 transition.
+- `.env.example` (modified): documented `AUTH_LEGACY_SESSION_FALLBACK=false`.
+- `api/admin.php` (modified): shared bootstrap; all admin actions guarded by middleware with `requireRole('admin')` before payload routing.
+- `api/leader.php` (modified): shared bootstrap; all leader actions guarded by middleware with `requireLeaderZone()` before payload routing.
+- `api/user.php` (modified): shared bootstrap; public allowlist (`search_hadith`, `get_hadith_books`, `get_hadith_by_books`, `search_doa_by_query`, `get_doa_categories`, `get_doa_by_category`, `get_exchange_rate`) stays open; all other actions require role `user`. Fixed `update_user_profile` to call `$userController->updateUserProfile($requestData)` instead of undefined `$adminController`.
+- `api/cron_update_event.php` (modified): fixed wrong require path `__DIR__ . '/api/koneksi.php'` → `__DIR__ . '/koneksi.php'`; CLI/localhost gate unchanged, no middleware.
+- `controllers/AdminController.php` (modified): `updatePassword()` identity from `AuthMiddleware::current()` instead of payload `user_id`; defensive 401 if context missing/wrong role.
+- `controllers/LeaderController.php` (modified): identity/zone from middleware context via private `authContext()`/`authZone()`; removed payload `leader_id`/`zone`/`zone_leader` for caller identity in `createUser`, `getUsers`, `getUserDetail`, `updateUserProfile`, `editUsers`, `updateDocument`, `deleteUser`, `getEvents`, `getEventDetail`, `updateEvent`, `deleteEvent`, `updatePassword`; `createUser` now forces `role='user'` and zone from auth context; cross-zone/role/zone-missing denials use 403. Event target zone remains a validated business field, and `updateEvent` still enforces the existing event zone matches the leader zone.
+- `controllers/UserController.php` (modified): private `authContext()`; identity for `updatePassword`, `getProfile`, `updateUserProfile`, `getDashboardEvent`, `getEvents`, `getMyAttendance`, `submitAttendance` comes from middleware; claimed `user_id`/`userId` mismatch in profile/attendance/submit flows returns 403; `get_event_dashboard`/`get_events` ignore body/GET identity and use authenticated user; `get_my_attendance` returns 401/403 instead of legacy 200+failed.
+- `controllers/JamaahFinanceController.php` (modified): `requireJamaahSession()` uses middleware-backed bridge; 401 missing auth, 403 non-jamaah role; `getExchangeRate` public (no auth); comments updated.
+- `controllers/AttendanceRecapService.php` (modified): `resolveScope()` uses middleware directly (401 missing/invalid auth, 403 wrong role/leader without zone, 500 unexpected); out-of-zone event detail/history denials now HTTP 403 instead of 200+failed; response helper accepts status code; comments updated.
+- `controllers/AdminLeaderFinanceController.php` (modified): `requireSessionRole()` uses middleware-backed bridge; wrong role, leader without zone, cross-zone detail/target, and admin-only action on `leader.php` now return 403; removed direct `$_SESSION` reads in `buildScope()` and uses verified context only.
+- Contract docs updated to match Phase 4 status rules (`401` authentication, `403` authorization) and Bearer auth/temporary legacy fallback: `docs/finance-simak/admin_only/api-contract.md`, `docs/finance-simak/admin-leader/api-contract.md`, `docs/finance-simak/jamaah/api-contract.md`, `docs/api-contract-attendance.md`, `docs/api-contract-admin-leader-attendance.md`.
+- `docs/security-update/tasks.md` (modified): Phase 4 checkboxes checked.
+
+### Auth middleware behavior
+
+- **Bearer path:** `Authorization: Bearer <JWT>` is validated for signature/algorithm/claims (`iss`, `aud`, `sub`, `iat`, `nbf`, `exp`, `jti`, `sid`); active session must exist and not be expired/revoked; session user must match JWT `sub`; fresh role/zone/profile are always read from `users`. Never trusts payload role/zone/identity.
+- **Temporary legacy fallback:** only when `AUTH_LEGACY_SESSION_FALLBACK=true`, **no** `Authorization` header is present, and a valid legacy `$_SESSION['user_id']` exists; role/zone are refreshed from `users`. Any `Authorization` header (even malformed/non-Bearer or invalid Bearer) is authoritative and never falls back to `PHPSESSID`.
+- **Rejections:** HTTP `401` `{"status":"failed","status_code":"Unauthorized","message":"Sesi login tidak valid, silakan login kembali."}` for missing/invalid/expired/revoked authentication; HTTP `403` `{"status":"failed","status_code":"Forbidden","message":"<Indonesian denial>"}` for authenticated-but-not-authorized role/zone/ownership/action denials. Unexpected middleware failures return generic 500. Error logs record reasons/category only, never raw tokens/secrets.
+
+### Endpoint / action migration summary
+
+| Entrypoint | Protection | Identity source after migration | Payload identity handling |
+| ---------- | ---------- | ------------------------------- | ------------------------- |
+| `api/admin.php` | All actions require role `admin` | Middleware context/fresh `users` row | `update_password` ignores payload `user_id`; admin target `user_id` remains target selection for admin user-management actions |
+| `api/leader.php` | All actions require role `leader` + assigned zone | Middleware context/fresh `users` row | Payload `leader_id`, `zone`, `zone_leader` ignored for caller identity/authorization; `create_user` forces role `user` and zone from context |
+| `api/user.php` | Public: `search_hadith`, `get_hadith_books`, `get_hadith_by_books`, `search_doa_by_query`, `get_doa_categories`, `get_doa_by_category`, `get_exchange_rate`. Protected: all other actions require role `user`. | Middleware context/fresh `users` row | `update_password`, `get_profile`, `update_user_profile`, `get_my_attendance`, `submit_attendance`, `get_event_dashboard`, `get_events` use authenticated user; mismatched claimed identity returns 403 where checked, otherwise payload identity is ignored. `update_user_profile` now works through `UserController`. |
+| Finance/Attendance controllers | Role/zone/ownership middleware-backed guards | Middleware context/fresh `users` row | Cross-zone, wrong-role, cross-user, leader-no-zone and admin-only-action denials now HTTP 403; ordinary validation/application failures unchanged |
+| `api/login.php`, `refresh.php`, `logout.php`, `check-auth.php`, `register.php` | Audited, no Phase 4 changes required | Existing Phase 3 JWT/refresh/session logic (login still sets legacy `$_SESSION` fields temporarily for transition) | No payload identity trust added |
+| `api/cron_update_event.php` | CLI/localhost gate unchanged | No auth middleware (cron) | Path fixed; event status sync unchanged |
+
+### Status-code changes from legacy contracts
+
+- Role/zone/ownership/admin-only-action denials previously returned `401` in finance/attendance controllers (or `200` + `status:"failed"` in attendance services) now return HTTP `403`; missing/invalid authentication remains HTTP `401`.
+- `JamaahFinanceController`: non-jamaah role on protected finance actions changed `401` → `403`.
+- `AttendanceRecapService`: auth failures `401`/`403`; cross-zone event detail/history `403`; other application failures remain `200` + `status:"failed"`.
+- `UserController::get_my_attendance`: auth/role/ownership failures changed from HTTP `200` + `status:"failed"` to `401`/`403`.
+- `get_exchange_rate` became public per approved Decision 4.
+
+### Verification
+
+- `php -l` passed on all changed/created PHP files: `src/Auth/AuthMiddleware.php`, `api/middleware.php`, `api/auth.php`, `api/admin.php`, `api/leader.php`, `api/user.php`, `api/cron_update_event.php`, `config/config.php`, `controllers/AdminController.php`, `controllers/LeaderController.php`, `controllers/UserController.php`, `controllers/JamaahFinanceController.php`, `controllers/AttendanceRecapService.php`, `controllers/AdminLeaderFinanceController.php`.
+- `composer dump-autoload -o` succeeded (74 classes).
+- Live HTTP suite against local Apache (`http://localhost/simak_api/api`) with synthetic temporary test users (external temp script, not committed): **75/75 checks passed**.
+  - **401 checks:** no token on admin/leader/user protected actions, garbage Bearer, tampered signature, expired JWT, wrong issuer, wrong audience, subject/session mismatch, revoked session after logout, malformed/non-Bearer Authorization header with valid legacy jar, legacy-only session when flag off.
+  - **403 checks:** jamaah/leader on `admin.php`, jamaah/admin on `leader.php`, admin on `user.php` protected action, leader without zone, leader cross-zone user detail/edit, jamaah cross-user `get_my_attendance` / `update_user_profile` / `submit_attendance`, admin/leader on jamaah finance, jamaah on admin finance, leader admin-only finance action, leader cross-zone attendance event detail/history.
+  - **Success/regression checks:** admin/leader `get_users_list`, `get_finance_overview`, `get_attendance_recap`, `get_event_attendance_detail`; leader `create_user` forced `role='user'` with server zone; admin/leader/jamaah `update_password` changed only authenticated self and ignored payload target; `get_profile` returned authenticated user only; `update_user_profile` self and admin target; `get_event_dashboard`/`get_events`; jamaah finance summary; public hadith/doa/exchange-rate actions not 401/403; `check-auth.php` valid Bearer 200 and missing token 401; legacy fallback accepted admin PHPSESSID with flag on and rejected jamaah with 403; legacy-only rejected 401 with flag off while Bearer still works 200; `cron_update_event.php` CLI completed without path error.
+- Post-test DB cleaned: `users=180`, `user_sessions=0`, `refresh_token_history=0`, `login_rate_limits=0`, zero temporary test users/rows remaining; `.env` restored to original local value (`AUTH_LEGACY_SESSION_FALLBACK=true`); no secrets/tokens recorded in this log.

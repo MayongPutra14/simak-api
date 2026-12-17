@@ -23,12 +23,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
   exit();
 }
 
-// LOGGER/HISTORY REQUEST
-require_once __DIR__ . '/logger.php';
+// SHARED BOOTSTRAP (config, logger, auth helpers)
+require_once __DIR__ . '/middleware.php';
 logIncomingRequest();
-
-// SESSION HELPERS
-require_once __DIR__ . '/auth.php';
 
 // Panggil file koneksi dan controller
 require_once __DIR__ . '/koneksi.php';
@@ -61,6 +58,22 @@ if (empty($requestData)) {
 // Ambil aksi dari parameter query URL (?action=...) atau dari body request
 $action = $_GET['action'] ?? $requestData['action'] ?? '';
 
+// Publik: hadith/doa proxy dan kurs referensi tidak memerlukan autentikasi
+$publicActions = [
+  'search_hadith',
+  'get_hadith_books',
+  'get_hadith_by_books',
+  'search_doa_by_query',
+  'get_doa_categories',
+  'get_doa_by_category',
+  'get_exchange_rate',
+];
+
+if (!in_array($action, $publicActions, true)) {
+  $auth = new \Simak\Auth\AuthMiddleware($conn);
+  $auth->requireRole('user', 'Endpoint ini hanya dapat diakses oleh jamaah.');
+}
+
 // Routing Endpoint User
 switch ($action) {
   case 'update_password':
@@ -76,7 +89,7 @@ switch ($action) {
     break;
 
   case 'update_user_profile':
-    $adminController->updateUserProfile($requestData);
+    $userController->updateUserProfile($requestData);
     break;
 
   case 'get_event_dashboard':

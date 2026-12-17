@@ -3496,7 +3496,7 @@ class AdminLeaderFinanceController
         ? self::MSG_ADMIN_ONLY
         : self::MSG_LEADER_ONLY;
 
-      $this->respond(401, 'failed', $message);
+      $this->respond(403, 'failed', $message);
     }
 
     return $authUser;
@@ -3515,7 +3515,7 @@ class AdminLeaderFinanceController
     }
 
     if ($this->trimOrNull($jamaahZone) !== $this->trimOrNull($scope['zone'] ?? null)) {
-      $this->respond(401, 'failed', self::MSG_CROSS_ZONE);
+      $this->respond(403, 'failed', self::MSG_CROSS_ZONE);
     }
   }
 
@@ -3570,7 +3570,7 @@ class AdminLeaderFinanceController
       return;
     }
 
-    $this->respond(401, 'failed', self::MSG_ADMIN_ACTION_ONLY);
+    $this->respond(403, 'failed', self::MSG_ADMIN_ACTION_ONLY);
   }
 
   /**
@@ -3601,15 +3601,15 @@ class AdminLeaderFinanceController
       ];
     }
 
-    // 2. the session zone is mandatory for a leader; blank means unassigned
-    $zone = $this->trimOrNull($_SESSION['zona'] ?? ($authUser['zona'] ?? null));
+    // 2. the verified leader zone is mandatory; blank means unassigned
+    $zone = $this->trimOrNull($authUser['zona'] ?? null);
 
     if ($zone === null) {
-      $this->respond(401, 'failed', self::MSG_LEADER_NO_ZONE);
+      $this->respond(403, 'failed', self::MSG_LEADER_NO_ZONE);
     }
 
-    // 3. a leader batch would come from the session only, never from the body
-    $batch = $this->trimOrNull($_SESSION['batch'] ?? ($authUser['batch'] ?? null));
+    // 3. a leader batch would come from the verified context only, never from the body
+    $batch = $this->trimOrNull($authUser['batch'] ?? null);
     $batch = $batch === null ? self::FILTER_ALL : $batch;
 
     // 4. the audit filter still validates the body `zone`, but the scope stays locked

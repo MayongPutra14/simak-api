@@ -7,7 +7,7 @@ if (php_sapi_name() !== 'cli' && !$isLocalhost) {
   exit('Forbidden: Direct access not allowed.');
 }
 
-require_once __DIR__ . '/api/koneksi.php';
+require_once __DIR__ . '/koneksi.php';
 
 try {
 

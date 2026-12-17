@@ -2,7 +2,10 @@
 
 **Status:** Draft for backend review. The frontend Phase 2 pages are built against this contract
 with a local mock (`src/data/mock/attendanceRecap.js`); Phase 3 swaps the mock for the real
-actions without changing the hooks or UI.
+actions without changing the hooks or UI. Updated for Security Update Phase 4: protected actions
+use the Bearer JWT middleware (legacy `PHPSESSID` is a temporary fallback only); authentication
+failures return `401`, authorization failures return `403`, and other application failures remain
+HTTP `200` with `status: "failed" | "error"`.
 **Owner of this document:** frontend repo (`simak_haji`).
 **Feature reference:** `docs/prd-attendance-recap-en.md` §4–§7, `docs/task.md` Phase 2 Step 1.
 **Related contract:** `docs/api-contract-attendance.md` (jamaah `get_my_attendance`, already
@@ -27,28 +30,28 @@ implemented).
 | Request `Content-Type`  | `application/json`                      | same                                     |
 | Response `Content-Type` | `application/json; charset=utf-8`       | same                                     |
 | Client                  | `api` axios instance in `src/utils/admin/api.js` | `api` in `src/utils/leader/api.js` |
-| Auth                    | PHP session cookie (`PHPSESSID`)         | same                                     |
+| Auth                    | `Authorization: Bearer <accessToken>` (temporary legacy `PHPSESSID` fallback) | same |
 
 Each file is a single endpoint multiplexed by `body.action`.
 
 ### 1.1 Authentication and session
 
-- `withCredentials: true` is **required** so the browser sends `PHPSESSID` after `login.php`
-  starts a session. `src/utils/user/api.js` already does this; `src/utils/admin/api.js` and
-  `src/utils/leader/api.js` must add it in Phase 2 Step 6.
-- There is no request interceptor and no `Authorization` header anywhere in `src/`. Do not
-  introduce a token in this contract.
+- Send `Authorization: Bearer <accessToken>` (obtained from `login.php`). During Phases 4–7 the
+  backend may temporarily accept legacy `PHPSESSID` when enabled and no Authorization header is
+  present; any Authorization header is authoritative and never falls back.
+- `withCredentials: true` is required for refresh/logout/CSRF cookies and the temporary legacy
+  fallback.
 - `localStorage.user_data` is UI state only. It is not proof of identity.
-- The backend must resolve the caller from the PHP session and derive the role and leader zone
-  from the server-side record. Never trust `role`, `zone`, `leader_id`, or `user_id` from the
-  request body for authorization.
+- The backend resolves the caller through the centralized auth middleware and derives the role
+  and leader zone from the fresh server-side `users` record. Never trust `role`, `zone`,
+  `leader_id`, or `user_id` from the request body for authorization.
 
-Request headers the backend should expect:
+Request headers the backend expects:
 
 ```
 POST /simak_api/api/admin.php HTTP/1.1
 Content-Type: application/json
-Cookie: PHPSESSID=...            # sent automatically (withCredentials: true)
+Authorization: Bearer <accessToken>
 ```
 
 ### 1.2 `action` values
@@ -85,39 +88,41 @@ All three actions return the same envelope:
 
 ### 2.2 Failure
 
-Every application failure is **HTTP 200** with:
+Application failures (bad payload, unknown row, query error) use **HTTP 200** with `status: "failed" | "error"`:
 
 ```json
 {
   "status": "failed",
-  "message": "Zona belum ditetapkan. Silakan hubungi admin."
+  "message": "Kegiatan tidak ditemukan."
 }
 ```
+
+Authentication failures use HTTP `401`; authorization failures (wrong role, leader without zone,
+cross-zone access) use HTTP `403`. Both use the same `{"status":"failed","message":"..."}` body.
 
 | Field     | Type                    | Rules                                                                 |
 | --------- | ----------------------- | --------------------------------------------------------------------- |
 | `status`  | `"failed"` \| `"error"` | Both are handled identically by the hooks.                            |
 | `message` | `string`                | Indonesian and user-facing. It is rendered verbatim in the error UI.  |
 
-Do **not** return `4xx`/`5xx` for expected application failures. Axios throws on non-2xx and the
-hook would display the generic axios message instead of the Indonesian copy. Reserve `4xx`/`5xx`
-for genuine infrastructure errors only.
+Do **not** return `4xx`/`5xx` for ordinary application failures (they stay HTTP 200). `401` and
+`403` are reserved for authentication and authorization denials.
 
 ### 2.3 Required failure cases
 
-| Condition                                             | Action(s)                       | Recommended message                                               |
-| ----------------------------------------------------- | ------------------------------- | ----------------------------------------------------------------- |
-| No session / expired session                          | all                             | `Sesi login tidak valid, silakan login kembali.`                  |
-| Session belongs to a jamaah / wrong role              | all                             | `Anda tidak memiliki akses ke halaman ini.`                       |
-| Leader has no zone in the database                    | all                             | `Zona belum ditetapkan. Silakan hubungi admin.`                   |
-| Leader requests an event outside their zone           | event detail                    | `Anda tidak memiliki akses ke kegiatan di luar zona Anda.`        |
-| Leader requests a jamaah outside their zone           | jamaah history                  | `Anda tidak memiliki akses ke data jamaah di luar zona Anda.`     |
-| `event_id` missing / unknown / deleted                | event detail                    | `Kegiatan tidak ditemukan.`                                       |
-| `event_id` belongs to a `live` / `mendatang` event    | event detail                    | `Rekap hanya tersedia untuk kegiatan yang telah selesai.`         |
-| `user_id` missing / unknown / deleted                 | jamaah history                  | `Data jamaah tidak ditemukan.`                                    |
-| Query / server error                                  | all                             | `Gagal memuat rekap kehadiran.` (adjust per action)               |
+| Condition                                             | Action(s)                       | HTTP | Recommended message                                               |
+| ----------------------------------------------------- | ------------------------------- | ---- | ----------------------------------------------------------------- |
+| No / invalid / expired session                        | all                             | `401` | `Sesi login tidak valid, silakan login kembali.`                 |
+| Session belongs to a jamaah / wrong role              | all                             | `403` | `Anda tidak memiliki akses ke halaman ini.` / role-specific message |
+| Leader has no zone in the database                    | all                             | `403` | `Akun leader belum memiliki zona yang ditetapkan. Hubungi admin.` |
+| Leader requests an event outside their zone           | event detail                    | `403` | `Anda tidak memiliki akses ke kegiatan di luar zona Anda.`        |
+| Leader requests a jamaah outside their zone           | jamaah history                  | `403` | `Anda tidak memiliki akses ke data jamaah di luar zona Anda.`     |
+| `event_id` missing / unknown / deleted                | event detail                    | `200` | `Kegiatan tidak ditemukan.`                                       |
+| `event_id` belongs to a `live` / `mendatang` event    | event detail                    | `200` | `Rekap hanya tersedia untuk kegiatan yang telah selesai.`         |
+| `user_id` missing / unknown / deleted                 | jamaah history                  | `200` | `Data jamaah tidak ditemukan.`                                    |
+| Query / server error                                  | all                             | `200` | `Gagal memuat rekap kehadiran.` (adjust per action)               |
 
-The failure message for an out-of-zone resource must be `status: "failed"`. Do **not** return an
+The failure message for an out-of-zone resource must be `status: "failed"` (HTTP `403`). Do **not** return an
 empty success payload: that hides the difference between "no data" and "not allowed" and leaks
 less, but makes the UI show the wrong empty state.
 
@@ -130,17 +135,17 @@ less, but makes the UI show the wrong empty state.
 | Role      | Recap                                                                 | Event detail                                          | Jamaah history                                            |
 | --------- | --------------------------------------------------------------------- | ----------------------------------------------------- | --------------------------------------------------------- |
 | `admin`   | All completed events, all zones; optional `zone` filter.               | Any completed event; optional participant `zone` filter. | Any jamaah.                                            |
-| `leader`  | Only their own zone. No zone filter.                                  | Only events in their zone; stats are the zone subset. | Only jamaah in their zone. Out-of-zone → `failed`.     |
-| `user`    | Forbidden — `status: "failed"`. Use `user.php` `get_my_attendance`.    | Forbidden.                                            | Forbidden.                                                |
+| `leader`  | Only their own zone. No zone filter.                                  | Only events in their zone; stats are the zone subset. | Only jamaah in their zone. Out-of-zone → `403`.        |
+| `user`    | Forbidden — HTTP `403`. Use `user.php` `get_my_attendance`.           | Forbidden — HTTP `403`.                               | Forbidden — HTTP `403`.                                   |
 
 ### 3.2 Leader zone enforcement
 
-- The leader's zone must come from the session/database (`users.zone` or `leaders.zone_leader`),
+- The leader's zone must come from the verified auth middleware context / fresh `users` row,
   never from `body.zone`.
 - `zone` is **admin-only** in these requests. A leader request that includes `zone` must have it
   ignored. It must never widen the result set. If the backend prefers strict input validation,
-  reply `status: "failed"`; either behaviour is acceptable, but it must be consistent.
-- A leader without a zone must get `status: "failed"` with the zone message. Never fall back to
+  reply `400` `status: "failed"`; either behaviour is acceptable, but it must be consistent.
+- A leader without a zone must get HTTP `403` `status: "failed"` with the zone message. Never fall back to
   all-zone data.
 - If `event.zone` is `NULL` (all-zone event), a leader may receive it only if the backend can
   recompute its totals for the leader's zone. Otherwise exclude it from that leader's recap.
@@ -722,19 +727,15 @@ zone) produces the zone message without calling the API.
 
 ## 10. Backend acceptance checklist
 
-- [ ] `POST admin.php` / `leader.php` with the three actions returns HTTP 200 and the §2.1 envelope.
-- [ ] All application failures are HTTP 200 with `status: "failed" | "error"` and an Indonesian
-      `message`.
-- [ ] The caller is resolved from the PHP session; `user_id` / `zone` in the body cannot change the
-      authenticated identity or widen the scope.
-- [ ] `withCredentials: true` is present on the admin and leader axios clients before integration.
+- [ ] `POST admin.php` / `leader.php` with the three actions and a valid Bearer token returns HTTP 200 and the §2.1 envelope.
+- [ ] Ordinary application failures are HTTP 200 with `status: "failed" | "error"` and an Indonesian `message`; auth failures are `401` and authorization denials (wrong role, missing/cross zone) are `403`.
+- [ ] The caller is resolved from the auth middleware (fresh `users` row); `user_id` / `zone` / `leader_id` in the body cannot change the authenticated identity or widen the scope.
 - [ ] `get_attendance_recap` returns only `selesai` events, newest first, with scoped stats and
       filter options.
-- [ ] `get_event_attendance_detail` returns only completed events; a non-completed or out-of-zone
-      `event_id` returns `status: "failed"`.
+- [ ] `get_event_attendance_detail` returns only completed events; a non-completed event returns `200` `status: "failed"`; an out-of-zone event returns HTTP `403` `status: "failed"`.
 - [ ] Leader event-detail stats are the leader's zone subset, not event-wide totals.
 - [ ] `get_jamaah_attendance_history` returns identity + all-time stats + history rows; an
-      out-of-zone `user_id` returns `status: "failed"`.
+      out-of-zone `user_id` returns HTTP `403` `status: "failed"`.
 - [ ] `stats` and `filters` ignore active search/month/year/status/zone filters.
 - [ ] `checkInTime` is `HH:mm` WIB or `null`; `eventDate` is `YYYY-MM-DD`.
 - [ ] Participant region is the historical snapshot (`region_id` / `zone` at attendance time).

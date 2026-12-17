@@ -119,23 +119,23 @@ Frontend stack (planned at the bottom): React.js + Vite + Axios.
 ## Phase 4 — Backend Endpoint Migration
 
 ### 4.1 Central Authentication Middleware
-- [ ] Replace/migrate `api/auth.php` session logic into centralized middleware that reads `Authorization: Bearer <token>`, validates JWT signature/claims/expiry, verifies active session, and loads the current user.
-- [ ] Provide authenticated user context: user ID, full name, current role, current zone, session ID.
-- [ ] Ensure authorization always uses backend-trusted role and zone.
-- [ ] Distinguish HTTP 401 (missing/invalid authentication) and HTTP 403 (authorization denial).
+- [x] Replace/migrate `api/auth.php` session logic into centralized middleware that reads `Authorization: Bearer <token>`, validates JWT signature/claims/expiry, verifies active session, and loads the current user.
+- [x] Provide authenticated user context: user ID, full name, current role, current zone, session ID.
+- [x] Ensure authorization always uses backend-trusted role and zone.
+- [x] Distinguish HTTP 401 (missing/invalid authentication) and HTTP 403 (authorization denial).
 
 ### 4.2 Entrypoint Migration
-- [ ] Add a shared header/CORS/config bootstrap without breaking existing response contracts.
-- [ ] Migrate `api/admin.php` actions to centralized middleware and remove payload-based identity trust.
-- [ ] Migrate `api/leader.php` actions to centralized middleware and remove payload-based identity trust.
-- [ ] Migrate `api/user.php` actions; keep explicitly public endpoints (hadith/doa proxies as determined by audit) accessible without authentication.
-- [ ] Fix or explicitly gate the known broken `update_user_profile` route in `api/user.php` only with approval; preserve existing behavior contract.
-- [ ] Audit Finance endpoints in `AdminLeaderFinanceController` and `JamaahFinanceController` for middleware identity and role/ownership validation.
-- [ ] Audit Attendance endpoints in `AdminLeaderFinanceController`, `AttendanceRecapService`, and `UserController` (`get_my_attendance`, recaps, history) for middleware identity and role/zone validation.
-- [ ] Audit `register.php`, `login.php`, `cron_update_event.php`, and any remaining protected endpoints.
-- [ ] Verify Leader zone restrictions and Jamaah resource ownership checks match existing rules.
-- [ ] Document each migrated endpoint/action, payload changes (if any), and test results in the implementation log.
-- [ ] Pause for approval before starting Phase 5.
+- [x] Add a shared header/CORS/config bootstrap without breaking existing response contracts.
+- [x] Migrate `api/admin.php` actions to centralized middleware and remove payload-based identity trust.
+- [x] Migrate `api/leader.php` actions to centralized middleware and remove payload-based identity trust.
+- [x] Migrate `api/user.php` actions; keep explicitly public endpoints (hadith/doa proxies as determined by audit) accessible without authentication.
+- [x] Fix or explicitly gate the known broken `update_user_profile` route in `api/user.php` only with approval; preserve existing behavior contract.
+- [x] Audit Finance endpoints in `AdminLeaderFinanceController` and `JamaahFinanceController` for middleware identity and role/ownership validation.
+- [x] Audit Attendance endpoints in `AdminLeaderFinanceController`, `AttendanceRecapService`, and `UserController` (`get_my_attendance`, recaps, history) for middleware identity and role/zone validation.
+- [x] Audit `register.php`, `login.php`, `cron_update_event.php`, and any remaining protected endpoints.
+- [x] Verify Leader zone restrictions and Jamaah resource ownership checks match existing rules.
+- [x] Document each migrated endpoint/action, payload changes (if any), and test results in the implementation log.
+- [x] Pause for approval before starting Phase 5.
 
 ---
 
