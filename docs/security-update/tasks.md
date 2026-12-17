@@ -183,7 +183,7 @@ Frontend stack (planned at the bottom): React.js + Vite + Axios.
 - [x] Verify SQL injection payloads do not cause unauthorized database operations.
 - [x] Verify existing Finance and Attendance operations still work (regression tests for affected endpoints).
 - [x] Record all test evidence and results in `docs/security-update/implementation-log.md`.
-- [ ] Pause for approval before starting Phase 7.
+- [x] Pause for approval before starting Phase 7.
 
 ---
 
@@ -194,15 +194,15 @@ Frontend stack (planned at the bottom): React.js + Vite + Axios.
 - [x] Remove obsolete authentication cookies/dependencies.
 - [x] Verify no business functionality regresses after cleanup.
 - [x] Log removals and test results in `docs/security-update/implementation-log.md`.
-- [ ] Pause for approval before final backend documentation.
+- [x] Pause for approval before final backend documentation.
 
 ---
 
 ## Phase 8 — Final Backend Documentation (Before Frontend Work)
 
-- [ ] Review `docs/security-update/implementation-log.md` for completeness (files touched, DB changes, endpoints, payloads, cookie/CSRF behavior, test results).
-- [ ] Create `docs/security-update/fe-security-documentation.md` documenting the finalized backend auth contract for frontend integration: login/refresh/logout/check-auth endpoints, request/response shapes, cookie/CSRF requirements, `withCredentials`, CORS origins, token lifecycle, error status codes, and environment/deployment configuration.
-- [ ] Include Security Audit Report, updated Authentication Architecture, Database Migration Documentation, API Endpoint Documentation, Environment Configuration Documentation, Deployment Instructions, Security Testing Report, and Known Limitations as required by the PRD.
+- [x] Review `docs/security-update/implementation-log.md` for completeness (files touched, DB changes, endpoints, payloads, cookie/CSRF behavior, test results).
+- [x] Create `docs/security-update/fe-security-documentation.md` documenting the finalized backend auth contract for frontend integration: login/refresh/logout/check-auth endpoints, request/response shapes, cookie/CSRF requirements, `withCredentials`, CORS origins, token lifecycle, error status codes, and environment/deployment configuration.
+- [x] Include Security Audit Report, updated Authentication Architecture, Database Migration Documentation, API Endpoint Documentation, Environment Configuration Documentation, Deployment Instructions, Security Testing Report, and Known Limitations as required by the PRD.
 - [ ] Pause for approval before starting any Frontend work.
 
 ---

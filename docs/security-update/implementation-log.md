@@ -710,3 +710,36 @@ Rollback: `DROP TABLE IF EXISTS `login_rate_limits`;`. No user FK (unknown accou
 ### Phase 7 gate
 
 - Phase 7 is complete and verified. Paused for approval before Phase 8 (Final Backend Documentation).
+
+---
+
+## 2026-12-17 — Phase 8: Final Backend Documentation (Completed)
+
+**Status:** Completed; awaiting approval before frontend work.
+**Database changes:** None. Documentation-only update: no application source, config, `.env`, or database change.
+
+### Files created / modified
+
+- `docs/security-update/fe-security-documentation.md` (new): the finalized frontend integration contract.
+- `docs/security-update/tasks.md` (modified): all Backend checkboxes across Phases 1–8 checked; the Phase 8 pause gate and every Frontend item remain unchecked.
+- `docs/security-update/implementation-log.md` (modified): this entry.
+
+### Documented contract
+
+- Exact `login.php`, `refresh.php`, `logout.php`, and `check-auth.php` methods, request shapes, success bodies, and `400`/`401`/`403`/`405`/`429`/`500` error bodies.
+- Access JWT (15 minutes, memory only, no role/zone claims) and opaque refresh token (`simak_refresh`, HttpOnly, session cookie, 4-hour absolute server expiry, rotation, reuse revocation).
+- CSRF (`simak_csrf` cookie + `X-CSRF-Token`, required on refresh/logout, Origin/Referer allowlist, failure behavior).
+- CORS allowlist and `403` behavior, `withCredentials`, single-flight refresh, `401` vs `403` handling, `429` + `Retry-After`.
+- Same-site vs cross-site deployment, environment keys, and deferred SEC-016/SEC-017/SEC-018 frontend verification.
+- Appendix covering the PRD-required Security Audit Report, Authentication Architecture, Database Migration Documentation, API Endpoint Documentation, Environment Configuration, Deployment Instructions, Security Testing Report, and Known Limitations.
+
+### Verification
+
+- Content checked against the actual backend code (`api/login.php`, `api/refresh.php`, `api/logout.php`, `api/check-auth.php`, `src/Auth/*`, `config/config.php`) and the recorded Phase 4–7 test evidence.
+- No code, config, `.env`, or DB command was run for this phase; the working tree's application-code diff is unchanged from the Phase 7 end state.
+- Database unchanged: `users=180`, `user_sessions=0`, `refresh_token_history=0`, `login_rate_limits=0`, `events=14`.
+- Remaining unchecked Backend item: the Phase 8 pause gate (`Pause for approval before starting any Frontend work`). All Frontend-phase items remain unchecked as planned.
+
+### Phase 8 gate
+
+- Backend documentation is complete. Paused for approval before Frontend work.
