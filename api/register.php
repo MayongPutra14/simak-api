@@ -1,9 +1,9 @@
 <?php
 // SHARED HTTP SECURITY (CORS, headers, preflight)
 $httpSecurityProfile = 'register';
-require_once __DIR__ . '/http.php';
+require_once __DIR__ . '/../src/Core/http.php';
 
-require_once __DIR__ . '/koneksi.php';
+require_once __DIR__ . '/../src/Core/koneksi.php';
 
 $decoded = json_decode(file_get_contents('php://input'), true);
 $input = is_array($decoded) ? $decoded : [];

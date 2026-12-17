@@ -1,10 +1,10 @@
 <?php
-// api/http.php
+// src/Core/http.php
 // Shared CORS, security headers, preflight, and HTTPS bootstrap.
 
 use Simak\Http\HttpSecurity;
 
-require_once __DIR__ . '/../config/config.php';
+require_once __DIR__ . '/../../config/config.php';
 
 // Centralized error handling: log details server-side, never render them in
 // responses unless explicitly enabled for local debugging.

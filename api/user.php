@@ -1,17 +1,17 @@
 <?php
 // SHARED HTTP SECURITY (CORS, headers, preflight)
 $httpSecurityProfile = 'api';
-require_once __DIR__ . '/http.php';
+require_once __DIR__ . '/../src/Core/http.php';
 
 // SHARED BOOTSTRAP (config, logger, auth helpers)
-require_once __DIR__ . '/middleware.php';
+require_once __DIR__ . '/../src/Core/middleware.php';
 logIncomingRequest();
 
 // Panggil file koneksi dan controller
-require_once __DIR__ . '/koneksi.php';
-require_once __DIR__ . '/../controllers/UserController.php';
-require_once __DIR__ . '/../controllers/ExchangeRateService.php';
-require_once __DIR__ . '/../controllers/JamaahFinanceController.php';
+require_once __DIR__ . '/../src/Core/koneksi.php';
+require_once __DIR__ . '/../src/Controllers/UserController.php';
+require_once __DIR__ . '/../src/Services/ExchangeRateService.php';
+require_once __DIR__ . '/../src/Controllers/JamaahFinanceController.php';
 
 // Validasi koneksi database
 if (!isset($conn)) {

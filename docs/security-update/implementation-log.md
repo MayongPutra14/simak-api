@@ -743,3 +743,55 @@ Rollback: `DROP TABLE IF EXISTS `login_rate_limits`;`. No user FK (unknown accou
 ### Phase 8 gate
 
 - Backend documentation is complete. Paused for approval before Frontend work.
+
+---
+
+## 2026-12-17 — Post-Phase 8: Safe Folder Reorganization into `src/` (Completed)
+
+**Status:** Completed and verified. Read-only plan approved before execution.
+**Database changes:** None. No business logic, security behavior, DB schema, or public API URL changed.
+
+### Files moved
+
+- `controllers/AdminController.php`, `LeaderController.php`, `UserController.php`, `AdminLeaderFinanceController.php`, `JamaahFinanceController.php` -> `src/Controllers/`.
+- `controllers/AttendanceRecapService.php`, `ExchangeRateService.php` -> `src/Services/`.
+- `api/http.php`, `logger.php`, `middleware.php`, `auth.php`, `koneksi-example.php` -> `src/Core/`.
+- `api/koneksi.php` (gitignored) -> `src/Core/koneksi.php`.
+- `api/` now contains only public HTTP entrypoints: `admin.php`, `check-auth.php`, `cron_update_event.php`, `leader.php`, `login.php`, `logout.php`, `refresh.php`, `register.php`, `user.php`.
+- Supporting folders (`config/`, `database/`, `docs/`, `logs/`, `prompts/`, `scripts/`, `uploads/`, `vendor/`) and `src/Auth/`, `src/Http/` stayed at root.
+
+### Path/reference updates
+
+- Entrypoints: every `require_once __DIR__` now points to `../src/Core/...`, `../src/Controllers/...`, or `../src/Services/...`.
+- `src/Core/http.php`, `auth.php`, `koneksi.php`, `koneksi-example.php`, `middleware.php`: config path `../config` -> `../../config`.
+- `src/Core/logger.php`: log dir `dirname(__DIR__)` -> `dirname(__DIR__, 2)` so logs stay in root `logs/`.
+- `src/Controllers/AdminController.php` and `LeaderController.php`: `AttendanceRecapService` require -> `../Services/`; four upload/material paths `../uploads/` and `../` -> `../../uploads/` and `../../`.
+- `src/Controllers/JamaahFinanceController.php` and `AdminLeaderFinanceController.php`: `../api/auth.php` -> `../Core/auth.php`; `ExchangeRateService` -> `../Services/`.
+- No namespace changes: controllers/services remain global classes loaded via `require_once`; `Simak\` PSR-4 still maps to `src/` for `src/Auth` and `src/Http`.
+- `composer.json`: added `exclude-from-classmap` for `/src/Controllers/`, `/src/Services/`, `/src/Core/` so optimized autoload generation does not warn about intentionally non-PSR-4 global classes.
+- `.gitignore`: `api/koneksi.php` -> `src/Core/koneksi.php`.
+- `.htaccess`: added `src` to the denied non-public directories.
+
+### Verification (actual results)
+
+- `composer dump-autoload -o`: succeeded, "Generated optimized autoload files containing 76 classes", no PSR-4 warnings.
+- `php -l` on every PHP file outside `vendor/`: all passed.
+- Stale-path grep over `api/` and `src/`: no stale references (searched `controllers/`, `/../uploads/`, `api/auth.php`, `/http.php`, `/koneksi.php`, `/middleware.php`).
+- Apache + MySQL were started from the local XAMPP binaries for the smoke tests, then stopped again.
+- `GET /simak_api/api/http.php` -> 404; `GET /simak_api/src/Core/koneksi.php` -> 403; `GET /simak_api/src/Controllers/AdminController.php` -> 403.
+- `GET /simak_api/api/check-auth.php` (no token) -> 401 expected body.
+- `POST /simak_api/api/login.php` with wrong credentials -> 400 generic `Nomor Porsi atau Password salah`.
+- `POST admin.php`, `leader.php`, `user.php` without auth -> 401 `Sesi login tidak valid...` (proves the full Core/Controllers require chain and middleware bootstrap).
+- `POST user.php` public `get_exchange_rate` -> 200 with SAR/IDR snapshot (`rate` 4908.27, `rateDate` 2026-12-17), exercising `src/Services/ExchangeRateService.php`.
+- `POST refresh.php` and `logout.php` without CSRF/cookies -> 401 expected bodies.
+- `php api/cron_update_event.php` -> exit 0, "Event Status Sync Completed. Updated to Selesai: 0, Updated to Live: 0".
+- Path resolution check: `src/Controllers/../../uploads` -> project `uploads/`; `src/Core/../../config/config.php` -> project `config/config.php`; `src/Core/../../logs` -> project `logs/`.
+- Request logging still appends to root `logs/api_request_2026-12-17.log`.
+
+### Not executed / limitations
+
+- A successful login -> refresh -> logout -> check-auth round trip with a real token was not run because the local database has no known test credential, and creating or resetting a user would modify data. The unauthenticated 400/401 paths and the public service action exercise the same bootstrap, configuration, DB connection, middleware, and service loading.
+
+### Frontend contract
+
+- Unchanged: public URLs remain `/simak_api/api/<entrypoint>.php`, and request/response shapes, cookies (`simak_refresh`, `simak_csrf`), and CSRF headers are untouched.

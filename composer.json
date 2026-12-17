@@ -10,7 +10,12 @@
     "autoload": {
         "psr-4": {
             "Simak\\": "src/"
-        }
+        },
+        "exclude-from-classmap": [
+            "/src/Controllers/",
+            "/src/Services/",
+            "/src/Core/"
+        ]
     },
     "config": {
         "optimize-autoloader": true,

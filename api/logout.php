@@ -6,7 +6,7 @@ use Simak\Auth\TokenService;
 
 // SHARED HTTP SECURITY (CORS, headers, preflight)
 $httpSecurityProfile = 'logout';
-require_once __DIR__ . '/http.php';
+require_once __DIR__ . '/../src/Core/http.php';
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
   header('Allow: POST, OPTIONS');
@@ -19,7 +19,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
   exit();
 }
 
-require_once __DIR__ . '/koneksi.php'; // also loads config/config.php
+require_once __DIR__ . '/../src/Core/koneksi.php'; // also loads config/config.php
 
 $csrf = new CsrfService();
 if (!$csrf->verify()) {

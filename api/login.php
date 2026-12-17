@@ -7,9 +7,9 @@ use Simak\Auth\TokenService;
 
 // SHARED HTTP SECURITY (CORS, headers, preflight)
 $httpSecurityProfile = 'login';
-require_once __DIR__ . '/http.php';
+require_once __DIR__ . '/../src/Core/http.php';
 
-require_once __DIR__ . '/koneksi.php'; // also loads config/config.php
+require_once __DIR__ . '/../src/Core/koneksi.php'; // also loads config/config.php
 
 // Same generic answer for every failure so account existence is never revealed.
 function loginFailed(): void

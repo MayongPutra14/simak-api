@@ -6,7 +6,7 @@ use Simak\Auth\TokenService;
 
 // SHARED HTTP SECURITY (CORS, headers, preflight)
 $httpSecurityProfile = 'check-auth';
-require_once __DIR__ . '/http.php';
+require_once __DIR__ . '/../src/Core/http.php';
 
 if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
   header('Allow: GET, OPTIONS');
@@ -31,7 +31,7 @@ function checkAuthFailed(): void
   exit();
 }
 
-require_once __DIR__ . '/koneksi.php'; // also loads config/config.php
+require_once __DIR__ . '/../src/Core/koneksi.php'; // also loads config/config.php
 
 // Read the Bearer token from the Authorization header.
 $authHeader = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '';

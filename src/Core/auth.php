@@ -1,8 +1,8 @@
 <?php
-// api/auth.php
+// src/Core/auth.php
 // Thin compatibility helper that delegates to the centralized auth middleware.
 
-require_once __DIR__ . '/../config/config.php';
+require_once __DIR__ . '/../../config/config.php';
 
 use Simak\Auth\AuthMiddleware;
 

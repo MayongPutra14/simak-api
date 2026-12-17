@@ -1,7 +1,7 @@
 <?php
 function logIncomingRequest()
 {
-  $logDir = dirname(__DIR__) . '/logs';
+  $logDir = dirname(__DIR__, 2) . '/logs';
   $logFile = $logDir . '/api_request_' . date('Y-m-d') . '.log';
 
   if (!is_dir($logDir)) {

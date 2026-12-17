@@ -24,8 +24,8 @@
  * Reference: docs/finance-simak/jamaah/api-contract.md §2–§3, §0.2
  */
 
-require_once __DIR__ . '/../api/auth.php';
-require_once __DIR__ . '/ExchangeRateService.php';
+require_once __DIR__ . '/../Core/auth.php';
+require_once __DIR__ . '/../Services/ExchangeRateService.php';
 
 class JamaahFinanceController
 {

@@ -7,7 +7,7 @@ use Simak\Auth\TokenService;
 
 // SHARED HTTP SECURITY (CORS, headers, preflight)
 $httpSecurityProfile = 'refresh';
-require_once __DIR__ . '/http.php';
+require_once __DIR__ . '/../src/Core/http.php';
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
   header('Allow: POST, OPTIONS');
@@ -33,7 +33,7 @@ function refreshFailed(): void
   exit();
 }
 
-require_once __DIR__ . '/koneksi.php'; // also loads config/config.php
+require_once __DIR__ . '/../src/Core/koneksi.php'; // also loads config/config.php
 
 // CSRF is checked before the token is touched, so a rejected request never rotates it.
 $csrf = new CsrfService();

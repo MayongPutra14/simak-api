@@ -6,7 +6,7 @@
   RewriteRule (^|/)\. - [F,L]
 
   # Non-public project directories.
-  RewriteRule ^(config|database|docs|logs|prompts|scripts|vendor)/ - [F,L]
+  RewriteRule ^(config|database|docs|logs|prompts|scripts|src|vendor)/ - [F,L]
 
   # Data and package files.
   RewriteRule \.(sql|log|lock)$ - [F,L]

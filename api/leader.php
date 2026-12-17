@@ -1,16 +1,16 @@
 <?php
 // SHARED HTTP SECURITY (CORS, headers, preflight)
 $httpSecurityProfile = 'api';
-require_once __DIR__ . '/http.php';
+require_once __DIR__ . '/../src/Core/http.php';
 
 // SHARED BOOTSTRAP (config, logger, auth helpers)
-require_once __DIR__ . '/middleware.php';
+require_once __DIR__ . '/../src/Core/middleware.php';
 logIncomingRequest();
 
 // LOAD DATABASE CONNECTION & CONTROLLER
-require_once __DIR__ . '/koneksi.php';
-require_once __DIR__ . '/../controllers/LeaderController.php';
-require_once __DIR__ . '/../controllers/AdminLeaderFinanceController.php';
+require_once __DIR__ . '/../src/Core/koneksi.php';
+require_once __DIR__ . '/../src/Controllers/LeaderController.php';
+require_once __DIR__ . '/../src/Controllers/AdminLeaderFinanceController.php';
 
 // VALIDATE DATABASE CONNECTION
 if (!isset($conn)) {

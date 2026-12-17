@@ -130,8 +130,8 @@
  *            docs/finance-simak/admin_only/api-contract.md §3, §5, §10, §13, §14.3
  */
 
-require_once __DIR__ . '/../api/auth.php';
-require_once __DIR__ . '/ExchangeRateService.php';
+require_once __DIR__ . '/../Core/auth.php';
+require_once __DIR__ . '/../Services/ExchangeRateService.php';
 
 class AdminLeaderFinanceController
 {
@@ -3578,7 +3578,7 @@ class AdminLeaderFinanceController
    *
    * Admin: `zone` / `batch` come from the strict validators (`all` default)
    * and stay unlocked. Leader: `zona` comes from the session and is locked;
-   * body filters are never read. `api/auth.php` never stores a batch, so a
+   * body filters are never read. `src/Core/auth.php` never stores a batch, so a
    * leader reports `batch: "all"` with `batchLocked: false` (decision D3).
    *
    * @param array<string,mixed>  $authUser session user

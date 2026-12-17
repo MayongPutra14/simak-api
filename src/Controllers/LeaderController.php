@@ -2,9 +2,9 @@
 
 use Simak\Auth\AuthMiddleware;
 
-require_once __DIR__ . '/AttendanceRecapService.php';
+require_once __DIR__ . '/../Services/AttendanceRecapService.php';
 
-class AdminController
+class LeaderController
 {
   private $conn;
 
@@ -14,9 +14,37 @@ class AdminController
   }
 
   /**
+   * Return the authenticated leader context for this request.
+   */
+  private function authContext()
+  {
+    $context = AuthMiddleware::current();
+    if (!$context) {
+      $this->response(401, "failed", "Sesi login tidak valid, silakan login kembali.");
+    }
+    if (($context['role'] ?? null) !== 'leader') {
+      $this->response(403, "failed", "Endpoint ini hanya dapat diakses oleh leader.");
+    }
+    return $context;
+  }
+
+  /**
+   * Return the leader's assigned zone from the trusted context.
+   */
+  private function authZone()
+  {
+    $context = $this->authContext();
+    $zone = trim((string) ($context['zone'] ?? ''));
+    if ($zone === '') {
+      $this->response(403, "failed", "Akun leader belum memiliki zona yang ditetapkan. Hubungi admin.");
+    }
+    return strtoupper($zone);
+  }
+
+  /**
    * Private helper to return standardized JSON response
    */
-  private function response($statusCode, $statusText, $message, $data = null)
+  private function response($statusCode, $statusText, $message, $requestData = null)
   {
     // Internal details stay in the log, never in the API response.
     if ($statusCode >= 500) {
@@ -30,8 +58,8 @@ class AdminController
       "message" => $message
     ];
 
-    if ($data !== null) {
-      $payload['data'] = $data;
+    if ($requestData !== null) {
+      $payload['data'] = $requestData;
     }
 
     echo json_encode($payload);
@@ -74,11 +102,8 @@ class AdminController
   public function updatePassword($requestData)
   {
     // identity comes from the verified token session, never the payload
-    $authUser = AuthMiddleware::current();
-    if (!$authUser || ($authUser['role'] ?? null) !== 'admin') {
-      return $this->response(401, "failed", "Sesi login tidak valid, silakan login kembali.");
-    }
-    $user_id = $authUser['userId'] ?? '';
+    $authUser = $this->authContext();
+    $user_id = $authUser['userId'];
     $password_baru = $requestData['newPassword'] ?? '';
 
     // validate required fields
@@ -88,7 +113,7 @@ class AdminController
 
     try {
       // check if leader record exists in database
-      $stmt = $this->conn->prepare("SELECT id FROM users WHERE id = ? AND role = 'admin'");
+      $stmt = $this->conn->prepare("SELECT id FROM users WHERE id = ? AND role = 'leader'");
       $stmt->execute([$user_id]);
       $leader = $stmt->fetch(PDO::FETCH_ASSOC);
 
@@ -100,7 +125,7 @@ class AdminController
       $new_password_hashed = password_hash($password_baru, PASSWORD_DEFAULT);
 
       // execute password update query
-      $update_stmt = $this->conn->prepare("UPDATE users SET password = ? WHERE id = ? AND role = 'admin'");
+      $update_stmt = $this->conn->prepare("UPDATE users SET password = ? WHERE id = ? AND role = 'leader'");
       $update_stmt->execute([$new_password_hashed, $user_id]);
 
       // return success json response
@@ -112,48 +137,9 @@ class AdminController
   }
 
 
-  // update kuota province
+  // create user basic account
   /**
-   * Update province quota configuration in database
-   *
-   * @param array $data Request payload containing provinceQuota
-   * @return void
-   */
-  public function updateKuota($data)
-  {
-    // 1. extract payload
-    $kuota = $data['provinceQuota'] ?? '';
-
-    // 2. validate quota input (ensure it is present and numeric)
-    if ($kuota === '' || !is_numeric($kuota)) {
-      return $this->response(400, "failed", "Nilai kuota tidak valid atau kosong.");
-    }
-
-    try {
-      $key = 'kuota_jabar'; // hardcoded setting key for quota
-
-      // 3. execute upsert query (insert or update on duplicate key)
-      $stmt = $this->conn->prepare("
-        INSERT INTO app_settings (setting_key, setting_value) 
-        VALUES (?, ?) 
-        ON DUPLICATE KEY UPDATE setting_value = ?
-      ");
-
-      $stmt->execute([$key, $kuota, $kuota]);
-
-      // 4. return success response
-      return $this->response(200, "success", "Kuota provinsi berhasil diperbarui.");
-
-    } catch (Exception $e) {
-      // 5. handle database exception
-      return $this->response(500, "error", "Terjadi kesalahan pada server: " . $e->getMessage());
-    }
-  }
-
-  // CRUD USER
-  // create user: create account
-  /**
-   * Create a new pilgrim (Jamaah) user account
+   * Create new basic user account assigned strictly to Leader's zone
    * 
    * @param array $requestData
    * @return void
@@ -165,36 +151,51 @@ class AdminController
     $porsi = trim($requestData['nomor_porsi'] ?? '');
     $wa = trim($requestData['whatsapp'] ?? '');
     $password = $requestData['password'] ?? '';
-    $role = $requestData['role'] ?? '';
+    // leaders can only create jamaah accounts
+    $role = 'user';
 
-    if (empty($nama) || empty($porsi) || empty($wa) || empty($password)) {
-      return $this->response(400, "error", "All fields (nama_lengkap, nomor_porsi, whatsapp, password) are required.");
+    if (empty($nama) || empty($porsi) || empty($wa)) {
+      return $this->response(400, "error", "All fields (fullName/nama_lengkap, portionNumber/nomor_porsi, whatsapp) are required.");
     }
 
     try {
-      // 2. CHECK FOR EXISTING PORTION NUMBER OR WHATSAPP
-      $checkStmt = $this->conn->prepare("SELECT id FROM users WHERE nomor_porsi = ? OR whatsapp = ?");
+      // 2. ZONE COMES FROM THE AUTHENTICATED LEADER SESSION
+      $zone = $this->authZone();
+
+      // 3. CHECK FOR EXISTING PORTION NUMBER OR WHATSAPP
+      $checkStmt = $this->conn->prepare("SELECT id FROM users WHERE nomor_porsi = ? OR whatsapp = ? LIMIT 1");
       $checkStmt->execute([$porsi, $wa]);
 
       if ($checkStmt->rowCount() > 0) {
-        return $this->response(409, "error", "Portion number or WhatsApp is already registered!");
+        return $this->response(409, "error", "Nomor porsi atau nomor WhatsApp sudah terdaftar!");
       }
 
-      // 3. HASH PASSWORD AND PREPARE USER DATA
+      // 4. HASH PASSWORD
       $hashedPassword = password_hash($password, PASSWORD_DEFAULT);
 
-
-      // 4. INSERT NEW USER RECORD
+      // 5. INSERT NEW USER RECORD (Kunci zona dengan zona milik Leader)
       $insertSql = "
-                INSERT INTO users (nama_lengkap, nomor_porsi, whatsapp, password, role, is_completed) 
-                VALUES (?, ?, ?, ?, ?, 0)
-            ";
+        INSERT INTO users (nama_lengkap, nomor_porsi, whatsapp, password, role, zona, is_completed) 
+        VALUES (:nama, :porsi, :wa, :password, :role, :zona, 0)
+      ";
       $stmt = $this->conn->prepare($insertSql);
-      $stmt->execute([$nama, $porsi, $wa, $hashedPassword, $role]);
+      $stmt->execute([
+        ':nama' => $nama,
+        ':porsi' => $porsi,
+        ':wa' => $wa,
+        ':password' => $hashedPassword,
+        ':role' => $role,
+        ':zona' => $zone
+      ]);
 
       $newUserId = (int) $this->conn->lastInsertId();
 
-      // 5. RETURN STANDARDIZED RESPONSE
+      // 6. INISIALISASI BARIS TABEL KEBERANGKATAN
+      $initKeberangkatan = "INSERT INTO keberangkatan (user_id) VALUES (:user_id)";
+      $stmtK = $this->conn->prepare($initKeberangkatan);
+      $stmtK->execute([':user_id' => $newUserId]);
+
+      // 7. RETURN STANDARDIZED RESPONSE
       $responseData = [
         "user_id" => $newUserId
       ];
@@ -209,43 +210,49 @@ class AdminController
 
   // get users
   /**
-   * Fetch simplified user list formatted for frontend admin tables
+   * Fetch user list filtered by leader's zone
    *
+   * @param array $requestData
    * @return void
    */
-  public function getUsers()
+  public function getUsers($requestData)
   {
     try {
-      // 1. FETCH USERS WITH FORMATTED ALIASES
+      // STEP 1: ZONE COMES FROM THE AUTHENTICATED LEADER SESSION
+      $zone = $this->authZone();
+
+      // STEP 2: FETCH USERS FILTERED BY LEADER'S ZONE
       $querySql = "
-        SELECT 
-          u.id,
-          u.nama_lengkap AS fullName,
-          u.gambar AS photoUrl,
-          u.role,
-          u.nomor_porsi AS portionNumber,
-          u.zona AS zone,
-          k.status_porsi AS statusPortion,
-          k.gform AS statusGoogleForm,
-          k.foto AS statusPhoto,
-          k.spph AS statusSpph,
-          k.mutasi AS statusMutasi,
-          k.bio_metrik AS statusBiometrik,
-          k.puskesmas AS statusPuskesmas,
-          k.mcu AS statusMCU,
-          k.pelunasan AS statusPelunasan,
-          k.status_passport AS statusPassport,
-          k.status_visa AS statusVisa
-        FROM users u
-        LEFT JOIN keberangkatan k ON u.id = k.user_id
-      ";
+            SELECT 
+                u.id,
+                u.nama_lengkap AS fullName,
+                u.gambar AS photoUrl,
+                u.role,
+                u.nomor_porsi AS portionNumber,
+                u.zona AS zone,
+                k.status_porsi AS statusPortion,
+                k.gform AS statusGoogleForm,
+                k.foto AS statusPhoto,
+                k.spph AS statusSpph,
+                k.mutasi AS statusMutasi,
+                k.bio_metrik AS statusBiometrik,
+                k.puskesmas AS statusPuskesmas,
+                k.mcu AS statusMCU,
+                k.pelunasan AS statusPelunasan,
+                k.status_passport AS statusPassport,
+                k.status_visa AS statusVisa
+            FROM users u
+            LEFT JOIN keberangkatan k ON u.id = k.user_id
+            WHERE u.zona = :zone
+        ";
 
       $stmt_users = $this->conn->prepare($querySql);
+      $stmt_users->bindParam(':zone', $zone);
       $stmt_users->execute();
       $users = $stmt_users->fetchAll(PDO::FETCH_ASSOC);
 
-      // 2. RETURN RESPONSE
-      return $this->response(200, "success", "Successfully retrieved all users.", $users);
+      // STEP 4: RETURN RESPONSE
+      return $this->response(200, "success", "Successfully retrieved users for zone: " . $zone, $users);
 
     } catch (Exception $e) {
       return $this->response(500, "error", "Internal server error: " . $e->getMessage());
@@ -270,7 +277,10 @@ class AdminController
     }
 
     try {
-      // 2. FETCH USER AND DEPARTURE DETAILS
+      // 2. ZONE COMES FROM THE AUTHENTICATED LEADER SESSION
+      $zone = $this->authZone();
+
+      // 3. FETCH USER AND DEPARTURE DETAILS WITH ZONE VERIFICATION
       $sql = "
                 SELECT 
                     u.id, u.nama_lengkap, u.nomor_porsi, u.whatsapp, u.role, 
@@ -285,16 +295,19 @@ class AdminController
                     k.mcu, k.pelunasan, k.gform, k.foto AS foto_berkas, k.spph
                 FROM users u
                 LEFT JOIN keberangkatan k ON u.id = k.user_id
-                WHERE u.id = ?
+                WHERE u.id = :user_id AND u.zona = :zone
             ";
 
       $stmt = $this->conn->prepare($sql);
-      $stmt->execute([$user_id]);
+      $stmt->execute([
+        ':user_id' => $user_id,
+        ':zone' => $zone
+      ]);
       $user = $stmt->fetch(PDO::FETCH_ASSOC);
 
-      // 3. CHECK USER EXISTENCE AND MAP DATA
+      // 4. CHECK USER EXISTENCE AND MAP DATA
       if (!$user) {
-        return $this->response(404, "failed", "User ID not found.");
+        return $this->response(404, "failed", "User not found or does not belong to your zone.");
       }
 
       $formattedUser = [
@@ -351,7 +364,7 @@ class AdminController
         "spphStatus" => $user['spph'] ?? 'menunggu'
       ];
 
-      // 4. RETURN STANDARDIZED RESPONSE
+      // 5. RETURN STANDARDIZED RESPONSE
       return $this->response(200, "success", "User details retrieved successfully.", $formattedUser);
 
     } catch (Exception $e) {
@@ -359,86 +372,71 @@ class AdminController
     }
   }
 
-  // helper for update user profile: create an account
-  /**
-   * Determine geographical zone based on sub-district name
-   * 
-   * @param string $subDistrict
-   * @return string|null
-   */
-  private function determineZone($subDistrict)
-  {
-    // normalize string for case-insensitive comparison
-    $subDistrict = strtoupper(trim($subDistrict));
-
-    $zones = [
-      'A' => ['CIKAMPEK', 'JATISARI', 'KOTABARU', 'PURWASARI', 'TIRTAMULYA'],
-      'B' => ['BANYUSARI', 'CILAMAYA KULON', 'CILAMAYA WETAN', 'LEMAHABANG', 'MAJALAYA', 'RAWAMERTA', 'TELAGASARI', 'TEMPURAN'],
-      'C' => ['CIAMPEL', 'KARAWANG TIMUR', 'KLARI'],
-      'D' => ['KARAWANG BARAT', 'TELUKJAMBE BARAT', 'TELUKJAMBE TIMUR'],
-      'E' => ['PANGKALAN', 'TEGALWARU'],
-      'F' => ['BATUJAYA', 'CIBUAYA', 'CILEBAR', 'JAYAKERTA', 'KUTAWALUYA', 'PAKISJAYA', 'PEDES', 'RENGASDENGKLOK', 'TIRTAJAYA']
-    ];
-
-    foreach ($zones as $zone => $districts) {
-      if (in_array($subDistrict, $districts, true)) {
-        return $zone;
-      }
-    }
-
-    return null;
-  }
-
-
   // udpate user profile: create an account
   /**
-   * Update user profile information
+   * Update user profile data strictly restricted to Leader's zone
+   * 
+   * @param array $requestData
+   * @return void
+   */
+  /**
+   * Update user profile data strictly restricted to Leader's zone
    * 
    * @param array $requestData
    * @return void
    */
   public function updateUserProfile($requestData)
   {
-    // 1. SANITIZE & VALIDATE INPUTS
+    // 1. SANITIZE & VALIDATE REQUIRED IDENTIFIERS
     $userId = $requestData['user_id'] ?? '';
 
     if (empty($userId)) {
       return $this->response(400, "failed", "User ID is invalid or missing.");
     }
 
-    // extract scalar fields
-    $address = $requestData['address'] ?? '';
-    $birthDate = $requestData['birthDate'] ?? '';
-    $birthPlace = $requestData['birthPlace'] ?? '';
-    $companion = $requestData['companion'] ?? '';
-    $mahramName = $requestData['mahramName'] ?? '';
-    $education = $requestData['education'] ?? '';
-    $experience = $requestData['experience'] ?? '';
-    $fatherName = $requestData['fatherName'] ?? '';
-    $gender = $requestData['gender'] ?? '';
-    $isCompleted = !empty($requestData['isCompleted']) ? 1 : 0;
-    $job = $requestData['job'] ?? '';
-    $program = $requestData['departure'] ?? '';
-    $subDistrict = $requestData['subDistrict'] ?? '';
-    $village = $requestData['village'] ?? '';
-
-    $referenceName = $requestData['referenceName'] ?? $requestData['referensi_nama'] ?? '';
-    $referencePhone = $requestData['referencePhone'] ?? $requestData['referensi_wa'] ?? '';
-    $referenceOrigin = $requestData['referenceOrigin'] ?? $requestData['referensi_asal'] ?? '';
-
-    // calculate zone dynamically
-    $zone = $this->determineZone($subDistrict);
-
-    // format array payloads into comma-separated strings
-    $healthCondition = is_array($requestData['health'] ?? null) ? implode(", ", $requestData['health']) : '';
-    $positiveTrait = is_array($requestData['contribution'] ?? null) ? implode(", ", $requestData['contribution']) : '';
-    $skill = is_array($requestData['expertise'] ?? null) ? implode(", ", $requestData['expertise']) : '';
-
-    // extract profile image URL if present
-    $photoUrl = $requestData['profileImage'] ?? $requestData['gambar'] ?? null;
-
     try {
-      // 2. BUILD DYNAMIC SQL QUERY & EXECUTE
+      // 2. ZONE COMES FROM THE AUTHENTICATED LEADER SESSION
+      $leaderZone = $this->authZone();
+
+      // 3. VERIFY TARGET USER BELONGS TO LEADER'S ZONE & FETCH EXISTING DATA
+      $verifyUserStmt = $this->conn->prepare("SELECT * FROM users WHERE id = :user_id AND zona = :zone LIMIT 1");
+      $verifyUserStmt->execute([':user_id' => $userId, ':zone' => $leaderZone]);
+      $existingUser = $verifyUserStmt->fetch(PDO::FETCH_ASSOC);
+
+      if (!$existingUser) {
+        return $this->response(403, "failed", "Unauthorized: Target user does not belong to your assigned zone.");
+      }
+
+      // 4. EXTRACT FIELDS WITH FALLBACK TO EXISTING DATA TO PREVENT OVERWRITING
+      $address = array_key_exists('address', $requestData) ? $requestData['address'] : $existingUser['address'];
+      $birthDate = array_key_exists('birthDate', $requestData) ? $requestData['birthDate'] : $existingUser['birthDate'];
+      $birthPlace = array_key_exists('birthPlace', $requestData) ? $requestData['birthPlace'] : $existingUser['birthPlace'];
+      $companion = array_key_exists('companion', $requestData) ? $requestData['companion'] : $existingUser['companion'];
+      $mahramName = array_key_exists('mahramName', $requestData) ? $requestData['mahramName'] : $existingUser['nama_mahram'];
+      $education = array_key_exists('education', $requestData) ? $requestData['education'] : $existingUser['education'];
+      $experience = array_key_exists('experience', $requestData) ? $requestData['experience'] : $existingUser['experience'];
+      $fatherName = array_key_exists('fatherName', $requestData) ? $requestData['fatherName'] : $existingUser['fatherName'];
+      $gender = array_key_exists('gender', $requestData) ? $requestData['gender'] : $existingUser['gender'];
+      $isCompleted = array_key_exists('isCompleted', $requestData) ? (!empty($requestData['isCompleted']) ? 1 : 0) : $existingUser['is_completed'];
+      $job = array_key_exists('job', $requestData) ? $requestData['job'] : $existingUser['job'];
+      $program = array_key_exists('departure', $requestData) ? $requestData['departure'] : $existingUser['program'];
+      $subDistrict = array_key_exists('subDistrict', $requestData) ? $requestData['subDistrict'] : $existingUser['subDistrict'];
+      $village = array_key_exists('village', $requestData) ? $requestData['village'] : $existingUser['village'];
+
+      // extract reference fields with dual-key support and fallback
+      $referenceName = $requestData['referenceName'] ?? $requestData['referensi_nama'] ?? $existingUser['referensi_nama'];
+      $referencePhone = $requestData['referencePhone'] ?? $requestData['referensi_wa'] ?? $existingUser['referensi_wa'];
+      $referenceOrigin = $requestData['referenceOrigin'] ?? $requestData['referensi_asal'] ?? $existingUser['referensi_asal'];
+
+      // format array payloads into comma-separated strings (unchanged as requested)
+      $healthCondition = is_array($requestData['health'] ?? null) ? implode(", ", $requestData['health']) : $existingUser['healthCondition'];
+      $positiveTrait = is_array($requestData['contribution'] ?? null) ? implode(", ", $requestData['contribution']) : $existingUser['positiveTrait'];
+      $skill = is_array($requestData['expertise'] ?? null) ? implode(", ", $requestData['expertise']) : $existingUser['skill'];
+
+      // extract profile image URL if present
+      $photoUrl = $requestData['profileImage'] ?? $requestData['gambar'] ?? null;
+
+      // 5. BUILD DYNAMIC SQL QUERY & EXECUTE WITH LEADER ZONE GUARD
       $params = [
         $address,
         $birthDate,
@@ -456,7 +454,7 @@ class AdminController
         $program,
         $skill,
         $subDistrict,
-        $zone,
+        $leaderZone,
         $village,
         $referenceName,
         $referencePhone,
@@ -465,38 +463,38 @@ class AdminController
 
       if ($photoUrl !== null) {
         $sql = "
-                    UPDATE users SET 
-                        address=?, birthDate=?, birthPlace=?, companion=?, nama_mahram=?, education=?, 
-                        experience=?, fatherName=?, gender=?, healthCondition=?, is_completed=?, 
-                        job=?, positiveTrait=?, program=?, skill=?, subDistrict=?, zona=?, village=?, 
-                        referensi_nama=?, referensi_wa=?, referensi_asal=?, gambar=? 
-                    WHERE id=?
-                ";
+            UPDATE users SET 
+                address=?, birthDate=?, birthPlace=?, companion=?, nama_mahram=?, education=?, 
+                experience=?, fatherName=?, gender=?, healthCondition=?, is_completed=?, 
+                job=?, positiveTrait=?, program=?, skill=?, subDistrict=?, zona=?, village=?, 
+                referensi_nama=?, referensi_wa=?, referensi_asal=?, gambar=? 
+            WHERE id=? AND zona=?
+        ";
         $params[] = $photoUrl;
       } else {
         $sql = "
-                    UPDATE users SET 
-                        address=?, birthDate=?, birthPlace=?, companion=?, nama_mahram=?, education=?, 
-                        experience=?, fatherName=?, gender=?, healthCondition=?, is_completed=?, 
-                        job=?, positiveTrait=?, program=?, skill=?, subDistrict=?, zona=?, village=?, 
-                        referensi_nama=?, referensi_wa=?, referensi_asal=? 
-                    WHERE id=?
-                ";
+            UPDATE users SET 
+                address=?, birthDate=?, birthPlace=?, companion=?, nama_mahram=?, education=?, 
+                experience=?, fatherName=?, gender=?, healthCondition=?, is_completed=?, 
+                job=?, positiveTrait=?, program=?, skill=?, subDistrict=?, zona=?, village=?, 
+                referensi_nama=?, referensi_wa=?, referensi_asal=? 
+            WHERE id=? AND zona=?
+        ";
       }
 
       $params[] = $userId;
+      $params[] = $leaderZone;
 
       $stmt = $this->conn->prepare($sql);
       $stmt->execute($params);
 
-      // 3. RETURN STANDARDIZED RESPONSE
+      // 6. RETURN STANDARDIZED RESPONSE
       return $this->response(200, "success", "Profile updated successfully!");
 
     } catch (Exception $e) {
       return $this->response(500, "failed", "Failed to update data: " . $e->getMessage());
     }
   }
-
 
   // helper for edit user
   /**
@@ -518,7 +516,7 @@ class AdminController
 
   // edit user: pure update user profile
   /**
-   * Edit user profile and departure documents dynamically across two tables
+   * Edit user profile and departure document data restricted to Leader's zone
    * 
    * @param array $requestData
    * @return void
@@ -533,7 +531,21 @@ class AdminController
     }
 
     try {
-      // 2. BEGIN TRANSACTION TO ENSURE DATA CONSISTENCY
+      // 2. ZONE COMES FROM THE AUTHENTICATED LEADER SESSION
+      $leaderZone = $this->authZone();
+
+      // 3. VERIFY TARGET USER BELONGS TO LEADER'S ZONE
+      $verifyStmt = $this->conn->prepare("SELECT id FROM users WHERE id = :user_id AND zona = :zone LIMIT 1");
+      $verifyStmt->execute([
+        ':user_id' => $userId,
+        ':zone' => $leaderZone
+      ]);
+
+      if (!$verifyStmt->fetch()) {
+        return $this->response(403, "failed", "Unauthorized: Target user does not belong to your assigned zone.");
+      }
+
+      // 4. BEGIN TRANSACTION TO ENSURE DATA CONSISTENCY
       $this->conn->beginTransaction();
 
       // ----------------------------------------------------
@@ -575,15 +587,8 @@ class AdminController
       }
 
       if ($touchesProfile) {
-        // map frontend zone key to database zona column if present
-        if (array_key_exists('zone', $requestData)) {
-          $requestData['zona'] = $requestData['zone'];
-        }
-
-        // calculate zone dynamically if subDistrict exists but zona is absent
-        if (array_key_exists('subDistrict', $requestData) && !array_key_exists('zona', $requestData)) {
-          $requestData['zona'] = $this->determineZone($requestData['subDistrict']);
-        }
+        // lock zone strictly to leader's assigned zone
+        $requestData['zona'] = $leaderZone;
 
         // validate unique portion number if present
         if (array_key_exists('portionNumber', $requestData) && !empty($requestData['portionNumber'])) {
@@ -611,7 +616,7 @@ class AdminController
           'job' => 'job',
           'departure' => 'program',
           'subDistrict' => 'subDistrict',
-          'zone' => 'zona',
+          'zona' => 'zona',
           'village' => 'village',
           'referenceName' => 'referensi_nama',
           'referencePhone' => 'referensi_wa',
@@ -650,7 +655,8 @@ class AdminController
 
         if (!empty($sets)) {
           $params[] = $userId;
-          $updateUserSql = "UPDATE users SET " . implode(", ", $sets) . " WHERE id = ?";
+          $params[] = $leaderZone;
+          $updateUserSql = "UPDATE users SET " . implode(", ", $sets) . " WHERE id = ? AND zona = ?";
           $stmtUser = $this->conn->prepare($updateUserSql);
           $stmtUser->execute($params);
         }
@@ -789,10 +795,10 @@ class AdminController
         }
       }
 
-      // 3. COMMIT TRANSACTION
+      // 5. COMMIT TRANSACTION
       $this->conn->commit();
 
-      // 4. RETURN STANDARDIZED RESPONSE
+      // 6. RETURN STANDARDIZED RESPONSE
       return $this->response(200, "success", "Jamaah data updated successfully.");
 
     } catch (Exception $e) {
@@ -811,10 +817,9 @@ class AdminController
     }
   }
 
-
   // update user documents
   /**
-   * Update or create departure document details and sync user completion status
+   * Update departure document data strictly restricted to Leader's zone
    * 
    * @param array $requestData
    * @return void
@@ -855,7 +860,18 @@ class AdminController
     $isCompleted = isset($requestData['isCompleted']) ? (int) $requestData['isCompleted'] : null;
 
     try {
-      // 2. BEGIN TRANSACTION TO MAINTAIN DUAL-TABLE CONSISTENCY
+      // 2. ZONE COMES FROM THE AUTHENTICATED LEADER SESSION
+      $zone = $this->authZone();
+
+      // 3. VERIFY TARGET USER BELONGS TO LEADER'S ZONE
+      $verifyUserStmt = $this->conn->prepare("SELECT id FROM users WHERE id = :user_id AND zona = :zone LIMIT 1");
+      $verifyUserStmt->execute([':user_id' => $userId, ':zone' => $zone]);
+
+      if (!$verifyUserStmt->fetch()) {
+        return $this->response(403, "failed", "Unauthorized: Target user does not belong to your assigned zone.");
+      }
+
+      // 4. BEGIN TRANSACTION TO MAINTAIN DUAL-TABLE CONSISTENCY
       $this->conn->beginTransaction();
 
       // check if record exists in keberangkatan
@@ -929,17 +945,21 @@ class AdminController
         ]);
       }
 
-      // 3. OPTIONALLY UPDATE IS_COMPLETED STATUS IN USERS TABLE
+      // 5. OPTIONALLY UPDATE IS_COMPLETED STATUS IN USERS TABLE (WITH ZONE FILTER GUARD)
       if ($isCompleted !== null) {
-        $userSql = "UPDATE users SET is_completed = ? WHERE id = ?";
+        $userSql = "UPDATE users SET is_completed = :is_completed WHERE id = :user_id AND zona = :zone";
         $userStmt = $this->conn->prepare($userSql);
-        $userStmt->execute([$isCompleted, $userId]);
+        $userStmt->execute([
+          ':is_completed' => $isCompleted,
+          ':user_id' => $userId,
+          ':zone' => $zone
+        ]);
       }
 
-      // 4. COMMIT TRANSACTION
+      // 6. COMMIT TRANSACTION
       $this->conn->commit();
 
-      // 5. RETURN STANDARDIZED RESPONSE
+      // 7. RETURN STANDARDIZED RESPONSE
       return $this->response(200, "success", "Document data updated successfully!");
 
     } catch (Exception $e) {
@@ -952,11 +972,9 @@ class AdminController
     }
   }
 
-
-
   // delete user
   /**
-   * Delete user account and related records from dependent tables
+   * Delete user account and associated data strictly restricted to Leader's zone
    * 
    * @param array $requestData
    * @return void
@@ -971,7 +989,18 @@ class AdminController
     }
 
     try {
-      // 2. BEGIN TRANSACTION TO ENSURE DATA INTEGRITY
+      // 2. ZONE COMES FROM THE AUTHENTICATED LEADER SESSION
+      $zone = $this->authZone();
+
+      // 3. VERIFY TARGET USER BELONGS TO LEADER'S ZONE BEFORE DELETION
+      $verifyStmt = $this->conn->prepare("SELECT id FROM users WHERE id = :user_id AND zona = :zone LIMIT 1");
+      $verifyStmt->execute([':user_id' => $userId, ':zone' => $zone]);
+
+      if (!$verifyStmt->fetch()) {
+        return $this->response(403, "error", "Unauthorized: Target user does not belong to your assigned zone.");
+      }
+
+      // 4. BEGIN TRANSACTION TO ENSURE DATA INTEGRITY
       $this->conn->beginTransaction();
 
       // delete related records from attendances table
@@ -982,14 +1011,17 @@ class AdminController
       $stmtKeberangkatan = $this->conn->prepare("DELETE FROM keberangkatan WHERE user_id = ?");
       $stmtKeberangkatan->execute([$userId]);
 
-      // delete user record from users table
-      $stmtUser = $this->conn->prepare("DELETE FROM users WHERE id = ?");
-      $stmtUser->execute([$userId]);
+      // delete user record from users table with zone verification guard
+      $stmtUser = $this->conn->prepare("DELETE FROM users WHERE id = :user_id AND zona = :zone");
+      $stmtUser->execute([
+        ':user_id' => $userId,
+        ':zone' => $zone
+      ]);
 
-      // 3. COMMIT TRANSACTION
+      // 5. COMMIT TRANSACTION
       $this->conn->commit();
 
-      // 4. RETURN STANDARDIZED RESPONSE
+      // 6. RETURN STANDARDIZED RESPONSE
       return $this->response(200, "success", "Jamaah account deleted successfully.");
 
     } catch (Exception $e) {
@@ -1002,40 +1034,47 @@ class AdminController
     }
   }
 
-
   // CRUD EVENT
   // create an event
   /**
    * Create a new event with material file upload support
    *
-   * @param array $data Request payload
+   * @param array $requestData Request payload
    * @param array $files Uploaded files ($_FILES)
    * @return void
    */
-  public function createEvent($data, $files)
+  // CREATE EVENT ENDPOINT LOGIC
+  public function createEvent($requestData, $files)
   {
+    // ==========================================
     // 1. SANITIZE & VALIDATE INPUTS
-    $eventName = trim($data['eventName'] ?? '');
-    $description = trim($data['description'] ?? '');
-    $location = trim($data['location'] ?? '');
-    $speaker = trim($data['speaker'] ?? '');
+    // ==========================================
+    $eventName = trim($requestData['eventName'] ?? '');
+    $description = trim($requestData['description'] ?? '');
+    $location = trim($requestData['location'] ?? '');
+    $speaker = trim($requestData['speaker'] ?? '');
 
     // validate event category enum ('leader', 'jamaah')
-    $categoryInput = trim($data['category'] ?? '');
+    $categoryInput = strtolower(trim($requestData['category'] ?? ''));
     $category = in_array($categoryInput, ['leader', 'jamaah'], true) ? $categoryInput : 'jamaah';
 
-    // validate target zone if category is 'leader'
-    $allowedZona = ['A', 'B', 'C', 'D', 'E', 'F'];
-    $zoneInput = trim($data['zone'] ?? '');
-    $zone = ($category === 'leader' && in_array($zoneInput, $allowedZona, true)) ? $zoneInput : null;
+    // validate target zone if category is 'leader' (convert to uppercase to match db enum)
+    $allowedZona = ['A', 'B', 'C', 'D', 'E', 'F', 'umum'];
+    $zoneInput = strtoupper(trim($requestData['zone'] ?? ''));
+    $zone = in_array($zoneInput, $allowedZona, true) ? $zoneInput : null;
+
+    // ensure leader category must have a valid target zone
+    if ($category === 'leader' && empty($zone)) {
+      return $this->response(400, "failed", "Zona target wajib diisi untuk event kategori leader.");
+    }
 
     // validate event status enum ('mendatang', 'live', 'selesai')
-    $statusInput = trim($data['status'] ?? '');
+    $statusInput = trim($requestData['status'] ?? '');
     $status = in_array($statusInput, ['mendatang', 'live', 'selesai'], true) ? $statusInput : 'mendatang';
 
     // format start time & end time
-    $rawWaktuStart = trim($data['timeStart'] ?? '');
-    $rawWaktuEnd = trim($data['timeEnd'] ?? '');
+    $rawWaktuStart = trim($requestData['timeStart'] ?? '');
+    $rawWaktuEnd = trim($requestData['timeEnd'] ?? '');
 
     $waktuEvent = null;
     $waktuEnd = null;
@@ -1066,9 +1105,9 @@ class AdminController
       return $this->response(400, "failed", "Waktu selesai event harus lebih besar dari waktu mulai.");
     }
 
-    $latitude = isset($data['latitude']) && $data['latitude'] !== '' ? (float) $data['latitude'] : null;
-    $longitude = isset($data['longitude']) && $data['longitude'] !== '' ? (float) $data['longitude'] : null;
-    $radius = isset($data['radius']) ? (int) $data['radius'] : 100;
+    $latitude = isset($requestData['latitude']) && $requestData['latitude'] !== '' ? (float) $requestData['latitude'] : null;
+    $longitude = isset($requestData['longitude']) && $requestData['longitude'] !== '' ? (float) $requestData['longitude'] : null;
+    $radius = isset($requestData['radius']) ? (int) $requestData['radius'] : 100;
 
     if (empty($eventName) || $latitude === null || $longitude === null) {
       return $this->response(400, "failed", "Nama event, latitude, dan longitude wajib diisi.");
@@ -1077,9 +1116,11 @@ class AdminController
     // generate unique qr code hash
     $qrHash = 'EVT-' . bin2hex(random_bytes(5));
 
+    // ==========================================
     // 2. FILE UPLOAD HANDLING
+    // ==========================================
     $relativePath = null;
-    $uploadedTargetPath = null; // store path for rollback if database insert fails
+    $uploadedTargetPath = null;
 
     if (isset($files['material']) && $files['material']['error'] === UPLOAD_ERR_OK) {
       $file = $files['material'];
@@ -1099,7 +1140,7 @@ class AdminController
       }
 
       // ensure upload directory exists
-      $uploadDir = __DIR__ . '/../uploads/';
+      $uploadDir = __DIR__ . '/../../uploads/';
       if (!is_dir($uploadDir)) {
         mkdir($uploadDir, 0755, true);
       }
@@ -1125,7 +1166,9 @@ class AdminController
       }
     }
 
+    // ==========================================
     // 3. DATABASE TRANSACTION
+    // ==========================================
     $this->conn->beginTransaction();
 
     try {
@@ -1185,16 +1228,25 @@ class AdminController
    *
    * @return void
    */
-  public function getEvents()
+  /**
+   * Fetch registered events filtered strictly by Leader's zone
+   *
+   * @param array $requestData
+   * @return void
+   */
+  public function getEvents($requestData)
   {
     try {
       if (!$this->conn instanceof \PDO) {
         throw new \Exception("Koneksi database bukan instance PDO yang valid.");
       }
 
+      // 1. ZONE COMES FROM THE AUTHENTICATED LEADER SESSION
+      $zone = $this->authZone();
+
       $this->syncEventStatuses();
 
-      // 1. FETCH EVENTS WITH COLUMN ALIASES FOR FRONTEND
+      // 3. FETCH EVENTS FILTERED BY LEADER'S ZONE WITH COLUMN ALIASES FOR FRONTEND
       $query = "SELECT 
                     id,
                     nama_event AS eventName,
@@ -1205,13 +1257,14 @@ class AdminController
                     jenis_event AS category,
                     zona_target AS zone
                   FROM events 
+                  WHERE zona_target = :zone
                   ORDER BY waktu_event DESC";
 
       $stmt = $this->conn->prepare($query);
-      $stmt->execute();
+      $stmt->execute([':zone' => $zone]);
       $events = $stmt->fetchAll(\PDO::FETCH_ASSOC);
 
-      // 2. RETURN STANDARDIZED RESPONSE
+      // 4. RETURN STANDARDIZED RESPONSE
       return $this->response(200, "success", "Daftar event berhasil diambil", $events);
 
     } catch (\Throwable $e) {
@@ -1224,27 +1277,32 @@ class AdminController
   /**
    * Fetch detailed information for a single event by ID
    *
-   * @param array $data Request payload containing event id
+   * @param array $requestData Request payload containing event id
    * @return void
    */
-  public function getEventDetail($data)
+  public function getEventDetail($requestData)
   {
-    // 1. EXTRACT AND VALIDATE EVENT ID
-    $eventId = isset($data['id']) ? (int) $data['id'] : 0;
+    // 1. EXTRACT AND VALIDATE INPUTS
+    $eventId = isset($requestData['id']) ? (int) $requestData['id'] : 0;
 
     if ($eventId === 0) {
       return $this->response(400, "failed", "ID Event wajib diisi dan harus berupa angka.");
     }
 
     try {
-      // 2. FETCH EVENT DATA FROM DATABASE
-      $queryEvent = "SELECT * FROM events WHERE id = ? LIMIT 1";
+      // 2. ZONE COMES FROM THE AUTHENTICATED LEADER SESSION
+      $zoneInput = $this->authZone();
+
+      // 3. FETCH EVENT DATA WITH ZONE SECURITY CHECK
+      // Memastikan leader hanya bisa melihat event yang sesuai dengan zonanya (atau zona 'umum')
+      $queryEvent = "SELECT * FROM events WHERE id = ? AND (zona_target = ? OR zona_target = 'umum') LIMIT 1";
+
       $stmt = $this->conn->prepare($queryEvent);
-      $stmt->execute([$eventId]);
+      $stmt->execute([$eventId, $zoneInput]);
       $eventData = $stmt->fetch(\PDO::FETCH_ASSOC);
 
       if (!$eventData) {
-        return $this->response(404, "failed", "Data event tidak ditemukan.");
+        return $this->response(404, "failed", "Data event tidak ditemukan atau Anda tidak memiliki hak akses ke zona ini.");
       }
 
       // 3. MAP RESPONSE PAYLOAD TO CAMELCASE
@@ -1277,8 +1335,9 @@ class AdminController
 
   // ATTENDANCE RECAP
   /**
-   * Completed-event attendance recap for the admin dashboard.
-   * Session, role and zone validation live in AttendanceRecapService.
+   * Completed-event attendance recap for the leader dashboard.
+   * Session, role and zone validation live in AttendanceRecapService, which
+   * scopes every event and jamaah to the leader's session zone.
    *
    * @param array $requestData Request payload
    * @return void
@@ -1286,12 +1345,13 @@ class AdminController
   public function getAttendanceRecap($requestData)
   {
     $service = new AttendanceRecapService($this->conn);
-    $service->getAttendanceRecap($requestData, 'admin');
+    $service->getAttendanceRecap($requestData, 'leader');
   }
 
 
   /**
-   * One completed event with participant statistics and participant list.
+   * One completed event with participant statistics and participant list,
+   * scoped to the leader's session zone.
    *
    * @param array $requestData Request payload
    * @return void
@@ -1299,12 +1359,13 @@ class AdminController
   public function getEventAttendanceDetail($requestData)
   {
     $service = new AttendanceRecapService($this->conn);
-    $service->getEventAttendanceDetail($requestData, 'admin');
+    $service->getEventAttendanceDetail($requestData, 'leader');
   }
 
 
   /**
-   * One jamaah's identity, all-time stats, and event history.
+   * One jamaah's identity, all-time stats, and event history, restricted to
+   * jamaah in the leader's session zone.
    *
    * @param array $requestData Request payload
    * @return void
@@ -1312,7 +1373,7 @@ class AdminController
   public function getJamaahAttendanceHistory($requestData)
   {
     $service = new AttendanceRecapService($this->conn);
-    $service->getJamaahAttendanceHistory($requestData, 'admin');
+    $service->getJamaahAttendanceHistory($requestData, 'leader');
   }
 
 
@@ -1320,65 +1381,26 @@ class AdminController
   /**
    * Update existing event details and material file
    *
-   * @param array $data Request payload
+   * @param array $requestData Request payload
    * @param array $files Uploaded files ($_FILES)
    * @return void
    */
-  public function updateEvent($data, $files = [])
+  // UPDATE EVENT ENDPOINT LOGIC
+  public function updateEvent($requestData, $files = [])
   {
     try {
       // 1. VALIDATE EVENT ID
-      $eventId = isset($data['event_id']) && is_numeric($data['event_id']) ? (int) $data['event_id'] : 0;
+      $eventId = isset($requestData['event_id']) ? (int) $requestData['event_id'] : 0;
+
       if ($eventId === 0) {
-        return $this->response(400, "failed", "Parameter event_id wajib diisi.");
+        return $this->response(400, "failed", "Id event tidak ditemukan.");
       }
 
-      // 2. MAP & SANITIZE PAYLOAD DATA
-      $namaEvent = trim((string) ($data['eventName'] ?? ''));
-      $deskripsiEvent = trim((string) ($data['description'] ?? ''));
-      $tempat = trim((string) ($data['location'] ?? ''));
-      $pembicara = trim((string) ($data['speaker'] ?? ''));
+      // 2. ZONE COMES FROM THE AUTHENTICATED LEADER SESSION
+      $zoneInput = $this->authZone();
 
-      // validate event category enum ('leader', 'jamaah')
-      $categoryInput = strtolower(trim((string) ($data['category'] ?? '')));
-      if ($categoryInput !== '' && !in_array($categoryInput, ['leader', 'jamaah'], true)) {
-        return $this->response(400, "failed", "Kategori event tidak valid.");
-      }
-      $jenisEvent = $categoryInput !== '' ? $categoryInput : 'jamaah';
-
-      // validate target zone enum
-      $allowedZona = ['A', 'B', 'C', 'D', 'E', 'F', 'umum'];
-      $zoneInput = strtoupper(trim((string) ($data['zone'] ?? '')));
-      if ($zoneInput !== '' && !in_array($zoneInput, $allowedZona, true)) {
-        return $this->response(400, "failed", "Zona target tidak valid.");
-      }
-      $zonaTarget = $zoneInput !== '' ? $zoneInput : null;
-
-      // validate event status enum ('mendatang', 'live', 'selesai')
-      $statusInput = trim((string) ($data['status'] ?? ''));
-      if ($statusInput !== '' && !in_array($statusInput, ['mendatang', 'live', 'selesai'], true)) {
-        return $this->response(400, "failed", "Status event tidak valid.");
-      }
-      $status = $statusInput !== '' ? $statusInput : null;
-
-      // format start time & end time
-      $waktuEvent = !empty($data['timeStart']) ? trim((string) $data['timeStart']) : null;
-      $waktuSelesai = !empty($data['timeEnd']) ? trim((string) $data['timeEnd']) : null;
-
-      if ($waktuEvent !== null && strtotime($waktuEvent) === false) {
-        return $this->response(400, "failed", "Format tanggal dan waktu mulai event tidak valid.");
-      }
-
-      if ($waktuSelesai !== null && strtotime($waktuSelesai) === false) {
-        return $this->response(400, "failed", "Format tanggal dan waktu selesai event tidak valid.");
-      }
-
-      $latitude = isset($data['latitude']) && $data['latitude'] !== '' ? (float) $data['latitude'] : null;
-      $longitude = isset($data['longitude']) && $data['longitude'] !== '' ? (float) $data['longitude'] : null;
-      $radius = isset($data['radius']) ? (int) $data['radius'] : 100;
-
-      // 3. FETCH EXISTING EVENT DATA TO CHECK FOR OLD FILE
-      $stmtOld = $this->conn->prepare("SELECT file_path FROM events WHERE id = ?");
+      // 3. FETCH EXISTING EVENT DATA TO CHECK EXISTENCE & OLD FILE
+      $stmtOld = $this->conn->prepare("SELECT * FROM events WHERE id = ? LIMIT 1");
       $stmtOld->execute([$eventId]);
       $currentEvent = $stmtOld->fetch(\PDO::FETCH_ASSOC);
 
@@ -1386,14 +1408,81 @@ class AdminController
         return $this->response(404, "failed", "Data event tidak ditemukan.");
       }
 
+      if ($currentEvent['zona_target'] !== $zoneInput) {
+        return $this->response(403, "failed", "Akses ditolak. Anda hanya dapat mengubah event yang ada di zona Anda sendiri.");
+      }
+
+      // 3. MAP & SANITIZE PAYLOAD DATA
+      $namaEvent = trim($requestData['eventName'] ?? '');
+      $deskripsiEvent = trim($requestData['description'] ?? '');
+      $tempat = trim($requestData['location'] ?? '');
+      $pembicara = trim($requestData['speaker'] ?? '');
+
+      // validate event category enum ('leader', 'jamaah')
+      $categoryInput = strtolower(trim($requestData['category'] ?? ''));
+      $jenisEvent = in_array($categoryInput, ['leader', 'jamaah'], true) ? $categoryInput : 'jamaah';
+
+      // validate target zone if category is 'leader'
+      $allowedZona = ['A', 'B', 'C', 'D', 'E', 'F', 'umum'];
+      $targetZoneInput = strtoupper(trim($requestData['zone'] ?? ''));
+      $zonaTarget = in_array($targetZoneInput, $allowedZona, true) ? $targetZoneInput : null;
+
+      if ($jenisEvent === 'leader' && empty($zonaTarget)) {
+        return $this->response(400, "failed", "Zona target wajib diisi untuk event kategori leader.");
+      }
+
+      // validate event status enum ('mendatang', 'live', 'selesai')
+      $statusInput = trim($requestData['status'] ?? '');
+      $status = in_array($statusInput, ['mendatang', 'live', 'selesai'], true) ? $statusInput : 'mendatang';
+
+      // format start time & end time
+      $rawWaktuStart = trim($requestData['timeStart'] ?? '');
+      $rawWaktuEnd = trim($requestData['timeEnd'] ?? '');
+
+      $waktuEvent = null;
+      $waktuSelesai = null;
+
+      if (!empty($rawWaktuStart)) {
+        $timeStartFormatted = strtotime($rawWaktuStart);
+        if ($timeStartFormatted !== false) {
+          $waktuEvent = date('Y-m-d H:i:s', $timeStartFormatted);
+        }
+      }
+
+      if (empty($waktuEvent)) {
+        return $this->response(400, "failed", "Format tanggal dan waktu mulai event tidak valid.");
+      }
+
+      if (!empty($rawWaktuEnd)) {
+        $timeEndFormatted = strtotime($rawWaktuEnd);
+        if ($timeEndFormatted !== false) {
+          $waktuSelesai = date('Y-m-d H:i:s', $timeEndFormatted);
+        }
+      }
+
+      if (empty($waktuSelesai)) {
+        return $this->response(400, "failed", "Format tanggal dan waktu selesai event tidak valid.");
+      }
+
+      if (strtotime($waktuSelesai) <= strtotime($waktuEvent)) {
+        return $this->response(400, "failed", "Waktu selesai event harus lebih besar dari waktu mulai.");
+      }
+
+      $latitude = isset($requestData['latitude']) && $requestData['latitude'] !== '' ? (float) $requestData['latitude'] : null;
+      $longitude = isset($requestData['longitude']) && $requestData['longitude'] !== '' ? (float) $requestData['longitude'] : null;
+      $radius = isset($requestData['radius']) ? (int) $requestData['radius'] : 100;
+
+      if (empty($namaEvent) || $latitude === null || $longitude === null) {
+        return $this->response(400, "failed", "Nama event, latitude, dan longitude wajib diisi.");
+      }
+
       $filePath = $currentEvent['file_path'];
 
       // 4. HANDLE UPLOAD NEW MATERIAL FILE
       if (isset($files['material']) && $files['material']['error'] === UPLOAD_ERR_OK) {
-        $fileTmpPath = $files['material']['tmp_name'];
-        $fileName = $files['material']['name'];
+        $file = $files['material'];
 
-        [$fileExtension, $uploadError] = \Simak\Http\UploadValidator::checkMaterial($files['material']);
+        [$fileExtension, $uploadError] = \Simak\Http\UploadValidator::checkMaterial($file);
 
         if ($uploadError === 'extension') {
           return $this->response(400, "failed", "Format file tidak didukung.");
@@ -1408,7 +1497,7 @@ class AdminController
         }
 
         // sanitize raw file name
-        $rawFileNameOnly = pathinfo($fileName, PATHINFO_FILENAME);
+        $rawFileNameOnly = pathinfo($file['name'], PATHINFO_FILENAME);
         $cleanFileName = strtolower($rawFileNameOnly);
         $cleanFileName = preg_replace('/\s+/', '_', $cleanFileName);
         $cleanFileName = preg_replace('/[^a-z0-9_\-]/', '', $cleanFileName);
@@ -1421,18 +1510,17 @@ class AdminController
         $uniqueSuffix = time() . '_' . bin2hex(random_bytes(3));
         $newFileName = "{$cleanFileName}_{$uniqueSuffix}.{$fileExtension}";
 
-        $uploadDir = __DIR__ . '/../uploads/';
-
+        $uploadDir = __DIR__ . '/../../uploads/';
         if (!is_dir($uploadDir)) {
           mkdir($uploadDir, 0755, true);
         }
 
         $destPath = $uploadDir . $newFileName;
 
-        if (move_uploaded_file($fileTmpPath, $destPath)) {
+        if (move_uploaded_file($file['tmp_name'], $destPath)) {
           // delete old file from server if exists
           if (!empty($currentEvent['file_path'])) {
-            $oldFileFullPath = __DIR__ . '/../' . $currentEvent['file_path'];
+            $oldFileFullPath = __DIR__ . '/../../' . $currentEvent['file_path'];
             if (file_exists($oldFileFullPath)) {
               @unlink($oldFileFullPath);
             }
@@ -1440,6 +1528,8 @@ class AdminController
 
           // update relative path
           $filePath = 'uploads/' . $newFileName;
+        } else {
+          return $this->response(500, "failed", "Gagal mengunggah file baru ke server.");
         }
       }
 
@@ -1502,17 +1592,20 @@ class AdminController
   /**
    * Delete event and remove associated material file
    *
-   * @param array $data Request payload containing event ID
+   * @param array $requestData Request payload containing event ID
    * @return void
    */
-  public function deleteEvent($data)
+  public function deleteEvent($requestData)
   {
     // 1. EXTRACT AND VALIDATE EVENT ID
-    $eventId = $data['id'] ?? $data['eventId'] ?? $data['event_id'] ?? null;
+    $eventId = $requestData['id'] ?? $requestData['eventId'] ?? $requestData['event_id'] ?? null;
 
     if (!$eventId || !is_numeric($eventId)) {
       return $this->response(400, "error", "ID event tidak valid atau tidak ditemukan.");
     }
+
+    // 2. ZONE COMES FROM THE AUTHENTICATED LEADER SESSION
+    $zoneInput = $this->authZone();
 
     try {
       if (!$this->conn instanceof \PDO) {
@@ -1521,14 +1614,22 @@ class AdminController
 
       $this->conn->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
 
-      // 2. FETCH FILE PATH BEFORE DELETING EVENT RECORD
-      $stmtGetFile = $this->conn->prepare("SELECT file_path FROM events WHERE id = ?");
-      $stmtGetFile->execute([$eventId]);
-      $eventData = $stmtGetFile->fetch(\PDO::FETCH_ASSOC);
+      // 2. FETCH EVENT DATA TO CHECK EXISTENCE & ZONE AUTHORIZATION
+      $stmtGetEvent = $this->conn->prepare("SELECT * FROM events WHERE id = ? LIMIT 1");
+      $stmtGetEvent->execute([$eventId]);
+      $eventData = $stmtGetEvent->fetch(\PDO::FETCH_ASSOC);
 
       if (!$eventData) {
         return $this->response(404, "error", "Event dengan ID tersebut tidak ditemukan.");
       }
+
+      // ==========================================
+      // VALIDASI OTORISASI KETAT: HANYA ZONA SENDIRI
+      // ==========================================
+      if ($eventData['zona_target'] !== $zoneInput) {
+        return $this->response(403, "error", "Akses ditolak. Anda hanya dapat menghapus event yang ada di zona Anda sendiri.");
+      }
+      // ==========================================
 
       $filePath = $eventData['file_path'];
 
@@ -1539,7 +1640,7 @@ class AdminController
       if ($stmtEvent->rowCount() > 0) {
         // 4. REMOVE ASSOCIATED FILE FROM SERVER IF EXISTS
         if (!empty($filePath)) {
-          $fullPath = __DIR__ . '/../' . $filePath;
+          $fullPath = __DIR__ . '/../../' . $filePath;
           if (file_exists($fullPath)) {
             @unlink($fullPath);
           }
@@ -1555,125 +1656,4 @@ class AdminController
     }
   }
 
-
-  // LANDING PAGE
-  // get landing page data: user
-  /**
-   * Fetch all landing page content sections for user client
-   *
-   * @return void
-   */
-  public function getLandingContents()
-  {
-    try {
-      if (!$this->conn instanceof \PDO) {
-        throw new \Exception("Koneksi database bukan instance PDO yang valid.");
-      }
-
-      // 1. FETCH LANDING SECTIONS CONTENT FROM DATABASE
-      $query = "SELECT content FROM landing_sections";
-
-      $stmt = $this->conn->prepare($query);
-      $stmt->execute();
-      $landingContent = $stmt->fetchAll(\PDO::FETCH_ASSOC);
-
-      // 2. RETURN STANDARDIZED RESPONSE
-      return $this->response(200, "success", "Landing page berhasil diambil", $landingContent);
-
-    } catch (\Throwable $e) {
-      return $this->response(500, "error", "Terjadi kesalahan pada server: " . $e->getMessage());
-    }
-  }
-
-
-  // get sectiopn data: admin
-  /**
-   * Get landing section content by section key for admin panel
-   *
-   * @param array $requestData Request payload
-   * @return void
-   */
-  public function getSectionContent($requestData)
-  {
-    // 1. EXTRACT SECTION KEY FROM PAYLOAD OR QUERY PARAMETERS
-    $sectionKey = $requestData['section_key'] ?? $_GET['section_key'] ?? 'hero';
-
-    try {
-      // 2. QUERY SPECIFIC SECTION FROM DATABASE
-      $query = "SELECT section_key, is_active, sort_order, content FROM landing_sections WHERE section_key = ?";
-      $stmt = $this->conn->prepare($query);
-      $stmt->execute([$sectionKey]);
-      $section = $stmt->fetch(\PDO::FETCH_ASSOC);
-
-      if (!$section) {
-        return $this->response(404, "failed", "Landing section not found");
-      }
-
-      // 3. DECODE STORED JSON STRING BACK TO ARRAY FOR FRONTEND
-      $section['content'] = json_decode($section['content'], true);
-
-      // 4. RETURN STANDARDIZED RESPONSE
-      return $this->response(200, "success", "Landing section retrieved successfully", $section);
-
-    } catch (\PDOException $e) {
-      return $this->response(500, "failed", "Database error: " . $e->getMessage());
-    }
-  }
-
-
-  // update section data
-  /**
-   * Update or insert landing section content by section key
-   * @param array $requestData
-   * @return void
-   */
-  /**
-   * Update or insert landing section content
-   *
-   * @param array $requestData Request payload
-   * @return void
-   */
-  public function updateSectionContent($requestData)
-  {
-    // 1. EXTRACT & VALIDATE PAYLOAD
-    $sectionKey = $requestData['section_key'] ?? 'hero';
-    $content = $requestData['content'] ?? null;
-
-    if (!$content) {
-      return $this->response(400, "failed", "Data tidak ada, silahkan isi dengan benar");
-    }
-
-    try {
-      // 2. CHECK IF SECTION EXISTS IN DATABASE
-      $checkQuery = "SELECT id FROM landing_sections WHERE section_key = ?";
-      $stmtCheck = $this->conn->prepare($checkQuery);
-      $stmtCheck->execute([$sectionKey]);
-      $section = $stmtCheck->fetch(\PDO::FETCH_ASSOC);
-
-      // encode content array or object to json string for database storage
-      $jsonContent = is_string($content) ? $content : json_encode($content);
-
-      if ($section) {
-        // 3. UPDATE EXISTING SECTION CONTENT
-        $updateQuery = "UPDATE landing_sections SET content = ?, updated_at = NOW() WHERE section_key = ?";
-        $stmtUpdate = $this->conn->prepare($updateQuery);
-        $stmtUpdate->execute([$jsonContent, $sectionKey]);
-      } else {
-        // 4. INSERT NEW SECTION IF NOT EXIST
-        $insertQuery = "INSERT INTO landing_sections (section_key, content, is_active, sort_order) VALUES (?, ?, 1, 1)";
-        $stmtInsert = $this->conn->prepare($insertQuery);
-        $stmtInsert->execute([$sectionKey, $jsonContent]);
-      }
-
-      // 5. RETURN STANDARDIZED RESPONSE
-      $responseData = [
-        "section_key" => $sectionKey
-      ];
-
-      return $this->response(200, "success", "Landing page berhasil di update", $responseData);
-
-    } catch (\PDOException $e) {
-      return $this->response(500, "failed", "Database error: " . $e->getMessage());
-    }
-  }
 }

@@ -1,10 +1,12 @@
 # SIMAK Frontend Security & Authentication Contract
 
-Final backend contract for frontend integration. Source of truth: the current backend code (`api/`, `src/Auth/`, `config/config.php`) plus `docs/security-update/implementation-log.md`.
+Final backend contract for frontend integration. Source of truth: the current backend code (`api/` public entrypoints, `src/` application code, `config/config.php`) plus `docs/security-update/implementation-log.md`.
 
 - Backend base URL (local): `http://localhost/simak_api/api`
 - All auth endpoints: JSON request/response, credentials (cookies) required
 - Protected API calls: `Authorization: Bearer <accessToken>`
+
+> **Backend layout (2026-12-17):** application code now lives under `src/` (`Auth/`, `Http/`, `Core/`, `Controllers/`, `Services/`); `api/` holds only public HTTP entrypoints. This reorganization changed no URL, request/response shape, cookie, or CSRF header in this contract.
 
 ---
 
@@ -460,7 +462,7 @@ See §10. Secrets live only in the gitignored `.env` (or deployment secrets); `.
 
 1. Apply `database/migrations.sql` (or use `database/schema.sql` for a fresh install).
 2. Set production `.env` values: `APP_ENV=production`, `APP_DEBUG=false`, HTTPS, `COOKIE_SECURE=true`, the deployment `COOKIE_SAMESITE`/`COOKIE_PATH`, strong `JWT_SECRET` (32+ chars), `JWT_ISSUER`, `JWT_AUDIENCE`, `FRONTEND_ORIGINS`.
-3. Serve the API over HTTPS and keep `config/`, `database/`, `docs/`, `logs/`, and `.env` blocked by `.htaccess`.
+3. Serve the API over HTTPS and keep `config/`, `database/`, `docs/`, `logs/`, `src/`, and `.env` blocked by `.htaccess`.
 4. Build the frontend with its API base URL from environment configuration.
 
 ### Security Testing Report
