@@ -670,3 +670,43 @@ Rollback: `DROP TABLE IF EXISTS `login_rate_limits`;`. No user FK (unknown accou
 ### Phase 6 gate
 
 - Phase 6 is complete and verified. Paused for approval before Phase 7 (Legacy Authentication Removal).
+
+---
+
+## 2026-12-17 — Phase 7: Legacy Authentication Removal (Completed)
+
+**Status:** Completed and verified; awaiting approval before Phase 8.
+**Database changes:** None. No schema, table, column, migration, or data change.
+
+### Files created / modified
+
+- `api/login.php` (modified): removed the `api/auth.php` include and the legacy session block (`startApiSession()`, `session_regenerate_id()`, `$_SESSION['user_id'|'role'|'zona']`). JWT, refresh cookie, CSRF, rate-limit reset, and the response are unchanged.
+- `api/logout.php` (modified): removed the `api/auth.php` include and the `PHPSESSID` destroy/clear block. Refresh-token revocation, cookie clearing, and the response are unchanged.
+- `src/Auth/AuthMiddleware.php` (modified): Bearer-only `authenticate()`; removed the `auth.legacy_session_fallback` branch and `resolveLegacySession()`. Guards and the `401`/`403` responses are unchanged.
+- `api/auth.php` (modified): removed `startApiSession()`; kept `getAuthenticatedUser(PDO)` as a thin middleware wrapper still used by `JamaahFinanceController` and `AdminLeaderFinanceController`.
+- `config/config.php` (modified): removed the `auth.legacy_session_fallback` entry.
+- `.env.example` and local `.env` (gitignored; modified): removed `AUTH_LEGACY_SESSION_FALLBACK`.
+- `api/middleware.php` (modified): removed the obsolete `api/auth.php` bootstrap.
+- `controllers/AttendanceRecapService.php` (modified): removed the unused `api/auth.php` include (it uses `AuthMiddleware` directly).
+- `docs/security-update/tasks.md` (modified): Phase 7 items checked except the Phase 8 pause gate.
+
+### Verification
+
+- **Pre-check:** with the fallback still enabled, a valid `PHPSESSID`-only request to `user.php?action=get_profile` returned HTTP 200, confirming the legacy path was active.
+- `php -l` passed on all seven changed PHP files.
+- `grep` over backend PHP found zero remaining `$_SESSION`, `session_start`, `session_regenerate_id`, `session_destroy`, `session_name`, `startApiSession`, or `legacy_session_fallback` references.
+- No Composer or autoload change was made, so `composer dump-autoload` was not needed.
+- Live HTTP suite with disposable admin/leader/Jamaah users (external temp script, not committed): **10/10 checks passed**.
+  - Login returns JWT + refresh + CSRF and **no** `PHPSESSID` cookie.
+  - A valid legacy `PHPSESSID`-only request is now **401** on `user.php`, `admin.php`, and `leader.php` (previously 200).
+  - JWT Bearer auth works for all three roles (200); missing token is 401; jamaah→admin is 403.
+  - Refresh rotates (200), old-token reuse returns 401 and revokes the session, and the rotated access token is rejected afterwards.
+  - Logout returns 200, revokes the session, and the old access token returns 401.
+  - Missing CSRF returns 401; untrusted origin returns 403 without `Access-Control-Allow-Origin`.
+  - Nine business/public endpoints returned 200 (Jamaah attendance/events/finance, Leader attendance/finance/zones, Admin users/finance, public exchange rate).
+  - Five failed logins followed by a correct password return 429 with `Retry-After`.
+- **Cleanup:** the temporary session file and test script were deleted; `users=180`, `user_sessions=0`, `refresh_token_history=0`, `login_rate_limits=0`, `events=14`.
+
+### Phase 7 gate
+
+- Phase 7 is complete and verified. Paused for approval before Phase 8 (Final Backend Documentation).

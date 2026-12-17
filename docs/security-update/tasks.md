@@ -189,11 +189,11 @@ Frontend stack (planned at the bottom): React.js + Vite + Axios.
 
 ## Phase 7 — Legacy Authentication Removal
 
-- [ ] Confirm all protected endpoints use the new middleware and no protected endpoint accepts legacy `PHPSESSID`-only authentication.
-- [ ] Remove obsolete PHP session authentication helpers and `$_SESSION` usage from backend files only after verification.
-- [ ] Remove obsolete authentication cookies/dependencies.
-- [ ] Verify no business functionality regresses after cleanup.
-- [ ] Log removals and test results in `docs/security-update/implementation-log.md`.
+- [x] Confirm all protected endpoints use the new middleware and no protected endpoint accepts legacy `PHPSESSID`-only authentication.
+- [x] Remove obsolete PHP session authentication helpers and `$_SESSION` usage from backend files only after verification.
+- [x] Remove obsolete authentication cookies/dependencies.
+- [x] Verify no business functionality regresses after cleanup.
+- [x] Log removals and test results in `docs/security-update/implementation-log.md`.
 - [ ] Pause for approval before final backend documentation.
 
 ---

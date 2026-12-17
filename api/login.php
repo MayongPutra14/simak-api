@@ -10,7 +10,6 @@ $httpSecurityProfile = 'login';
 require_once __DIR__ . '/http.php';
 
 require_once __DIR__ . '/koneksi.php'; // also loads config/config.php
-require_once __DIR__ . '/auth.php';    // legacy PHP session (temporary)
 
 // Same generic answer for every failure so account existence is never revealed.
 function loginFailed(): void
@@ -119,13 +118,6 @@ try {
 
 // The raw refresh token is only ever sent as an HttpOnly cookie.
 AuthCookie::setRefreshToken($session['refreshToken']);
-
-// Legacy PHP session kept until every endpoint is migrated (Phase 4).
-startApiSession();
-session_regenerate_id(true);
-$_SESSION['user_id'] = (int) $user['id'];
-$_SESSION['role'] = $user['role'];
-$_SESSION['zona'] = $user['zona'];
 
 try {
   $limiter->resetAccount($nomor_porsi);

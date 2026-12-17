@@ -20,7 +20,6 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 require_once __DIR__ . '/koneksi.php'; // also loads config/config.php
-require_once __DIR__ . '/auth.php';    // legacy PHP session (temporary)
 
 $csrf = new CsrfService();
 if (!$csrf->verify()) {
@@ -49,23 +48,6 @@ if ($refreshToken !== null) {
 
 AuthCookie::clearRefreshToken();
 $csrf->clearCookie();
-
-// Drop the legacy PHP session when the request carries its cookie.
-if (isset($_COOKIE[session_name()])) {
-  startApiSession();
-  $_SESSION = [];
-  if (ini_get('session.use_cookies')) {
-    $params = session_get_cookie_params();
-    setcookie(session_name(), '', [
-      'expires' => time() - 3600,
-      'path' => $params['path'],
-      'secure' => $params['secure'],
-      'httponly' => $params['httponly'],
-      'samesite' => $params['samesite'],
-    ]);
-  }
-  session_destroy();
-}
 
 error_log('[security] logout');
 

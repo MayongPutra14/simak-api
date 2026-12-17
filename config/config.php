@@ -130,10 +130,6 @@ if (!function_exists('simak_config')) {
                     'samesite' => simak_env('COOKIE_SAMESITE', 'Lax'),
                     'path' => simak_env('COOKIE_PATH', '/'),
                 ],
-                'auth' => [
-                    // Temporary PHPSESSID fallback while frontend migrates (Phases 4-7).
-                    'legacy_session_fallback' => simak_config_bool(simak_env('AUTH_LEGACY_SESSION_FALLBACK', 'false')),
-                ],
                 'db' => [
                     'host' => simak_env('DB_HOST', 'localhost'),
                     'port' => simak_env('DB_PORT', '3306'),

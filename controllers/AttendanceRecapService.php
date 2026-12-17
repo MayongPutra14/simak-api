@@ -19,8 +19,6 @@
  *   message; authentication failures use 401 and authorization failures use 403.
  */
 
-require_once __DIR__ . '/../api/auth.php';
-
 class AttendanceRecapService
 {
   private $conn;

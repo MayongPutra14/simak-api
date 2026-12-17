@@ -56,12 +56,9 @@ final class AuthMiddleware
         $header = $this->readAuthorizationHeader();
 
         if ($header !== null) {
-            // 1. any Authorization header is authoritative; never fall back to legacy session
+            // Any Authorization header is authoritative; there is no session fallback.
             $token = $this->parseBearerToken($header);
             $context = $token !== null ? $this->resolveBearer($token) : null;
-        } elseif ((bool) simak_config('auth.legacy_session_fallback', false)) {
-            // 2. temporary PHPSESSID bridge while the frontend migrates
-            $context = $this->resolveLegacySession();
         } else {
             $context = null;
         }
@@ -173,39 +170,6 @@ final class AuthMiddleware
         }
 
         return $this->buildContext($user, $session['sessionId']);
-    }
-
-    /**
-     * Temporary fallback for legacy PHPSESSID flows during Phases 4-7.
-     */
-    private function resolveLegacySession(): ?array
-    {
-        if (!function_exists('startApiSession')) {
-            require_once dirname(__DIR__, 2) . '/api/auth.php';
-        }
-
-        try {
-            startApiSession();
-        } catch (Throwable $e) {
-            error_log('[auth] legacy session failed: ' . $e->getMessage());
-            return null;
-        }
-
-        $userId = $_SESSION['user_id'] ?? null;
-        if (!is_numeric($userId) || (int) $userId <= 0) {
-            return null;
-        }
-
-        $user = $this->loadUser((int) $userId);
-        if ($user === null) {
-            unset($_SESSION['user_id'], $_SESSION['role'], $_SESSION['zona']);
-            return null;
-        }
-
-        $_SESSION['role'] = $user['role'];
-        $_SESSION['zona'] = $user['zona'];
-
-        return $this->buildContext($user, null);
     }
 
     private function loadUser(int $userId): ?array
