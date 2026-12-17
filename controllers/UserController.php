@@ -31,6 +31,12 @@ class UserController
    */
   private function response($statusCode, $statusText, $message, $data = null)
   {
+    // Internal details stay in the log, never in the API response.
+    if ($statusCode >= 500) {
+      error_log('[api] ' . $message);
+      $message = 'Terjadi kesalahan pada server.';
+    }
+
     http_response_code($statusCode);
     $payload = [
       "status" => $statusText,

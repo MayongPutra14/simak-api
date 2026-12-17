@@ -39,7 +39,9 @@ $refreshToken = AuthCookie::getRefreshToken();
 if ($refreshToken !== null) {
   try {
     $sessions = new SessionService($conn, new TokenService());
-    $sessions->revokeByRefreshToken($refreshToken);
+    if ($sessions->revokeByRefreshToken($refreshToken)) {
+      error_log('[security] session revoked');
+    }
   } catch (Throwable $e) {
     error_log('[logout] session revoke failed: ' . $e->getMessage());
   }
@@ -64,6 +66,8 @@ if (isset($_COOKIE[session_name()])) {
   }
   session_destroy();
 }
+
+error_log('[security] logout');
 
 echo json_encode([
   "status" => "success",

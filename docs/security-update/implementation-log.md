@@ -573,3 +573,44 @@ Rollback: `DROP TABLE IF EXISTS `login_rate_limits`;`. No user FK (unknown accou
   - event text containing `<script>`/`onerror` is stored and returned verbatim as JSON data (documented as a frontend escaping requirement).
 - Note: `Content-Disposition: attachment` changes material links from inline view to download; this was included in the approved 5.3 plan.
 - Cleanup verified: no test uploads, `users=180`, sessions/history/rate-limit tables empty.
+
+---
+
+## 2026-12-17 — Phase 5.4: Error Handling & Logging (Completed)
+
+**Status:** Completed; Phase 5 gate reached. Awaiting approval before Phase 6.
+**Database changes:** None. No schema, table, data, migration, or config file changes.
+
+### Files created / modified
+
+- `api/logger.php` (modified): recursive redaction by case-insensitive key substring (`password`, `passwd`, `token`, `secret`, `pin`, `authorization`, `cookie`, `csrf`, `api_key`, `apikey`, `credential`, `session`) replaces the old exact-key list; payloads over 8 KB are truncated. No headers or cookies are logged.
+- `config/config.php` (modified): added `app.debug` from `APP_DEBUG` (default `false`).
+- `.env.example` (modified) and local `.env` (gitignored): documented/set `APP_DEBUG=false`.
+- `api/http.php` (modified): centralized error handling (`error_reporting(E_ALL)`, `display_errors=0`, `log_errors=1`); display is enabled only when `APP_ENV` is `local`/`testing` and `APP_DEBUG=true`.
+- `api/admin.php`, `api/leader.php`, `api/user.php` (modified): removed per-file `error_reporting(0)` / `display_errors=0` in favor of the centralized setting.
+- `api/koneksi.php` (gitignored) and `api/koneksi-example.php` (modified): DB connection failures log details server-side and return a generic message unless local debug is enabled.
+- `controllers/AdminController.php`, `controllers/LeaderController.php`, `controllers/UserController.php` (modified): the private `response()` helper logs any `5xx` message and returns the fixed text `Terjadi kesalahan pada server.`; the edit-user `400` catch keeps intentional business messages but returns a generic message for `PDOException`.
+- `api/login.php`, `api/refresh.php`, `api/logout.php`, `src/Auth/AuthMiddleware.php` (modified): added one-line `[security]` events (login success/failure, refresh success, refresh-token reuse detected, session revoked, logout, authentication rejected, authorization denied for role/zone) with no credentials, tokens, cookies, or raw headers.
+- `api/cron_update_event.php` (modified): CLI failure output is generic; details go to `error_log`.
+- `.htaccess` (new, project root): denies web access to dotfiles/dot-directories, `config/`, `database/`, `docs/`, `logs/`, `prompts/`, `scripts/`, `vendor/`, and `.sql`/`.log`/`.lock`/`composer.*` files; `api/` and `uploads/` remain reachable.
+- `docs/security-update/tasks.md` (modified): 5.4 and 5.5 checked.
+
+### Finance audit review
+
+- `finance_audit_logs` stores actor/role, entity type/id, reference, zone, before/after finance snapshots, and a note. It contains no passwords or authentication tokens; left unchanged, and no additional logging system was introduced.
+
+### Tests / verification
+
+- `php -l` passed on all 16 changed/new PHP files.
+- Direct HTTP exposure matrix: `.env`, `.env.example`, `logs/*.log`, `database/schema.sql`, `composer.json`, `composer.lock`, `vendor/autoload.php`, `docs/...` now return `403`; `uploads/materi_*.pdf` and `api/user.php?action=get_exchange_rate` still return `200`.
+- Live HTTP suite (disposable admin/jamaah users, external temp script, not committed): **31/31 checks passed**.
+  - Error handling: a forced FK `PDOException` returned a generic message with no `SQLSTATE`, `PDO`, path, or SQL text; no unintended data change.
+  - Log masking: sentinel values for `password`, `newPassword`, `accessToken`, `refreshToken`, `csrfToken`, `authorization`, `cookie`, `api_key` never appeared in the request log (only `********`); the Bearer token was not logged.
+  - Security events: login success/failure, refresh success, old-token reuse detection, session revocation, and logout each appeared once in the PHP error log; no password values were logged.
+  - Refresh rotation, replay rejection, logout, CORS untrusted-origin `403` and allowed-origin preflight `200` all behaved as before.
+  - Regressions: admin `get_users_list`/attendance recap/finance overview `200`; jamaah on admin `403`; missing token `401`; public exchange rate `200`; valid PDF upload accepted; PHP content renamed `.pdf` rejected.
+- Cleanup verified: `users=180`, `user_sessions=0`, `refresh_token_history=0`, `login_rate_limits=0`, `events=14`; no test uploads.
+
+### Phase 5 gate
+
+- Phase 5.1–5.4 are complete and verified. Paused for approval before Phase 6 (Backend Testing & Verification).

@@ -58,6 +58,9 @@ try {
   $accessToken = $tokens->issueAccessToken(['id' => $rotated['userId']], $rotated['sessionId']);
 } catch (SessionException $e) {
   error_log('[refresh] rejected: ' . $e->getReason());
+  if ($e->getReason() === 'reused') {
+    error_log('[security] refresh token reuse detected');
+  }
   refreshFailed();
 } catch (Throwable $e) {
   error_log('[refresh] failed: ' . $e->getMessage());
@@ -72,6 +75,8 @@ try {
 
 AuthCookie::setRefreshToken($rotated['refreshToken']);
 $csrfToken = $csrf->issue();
+
+error_log('[security] refresh success');
 
 echo json_encode([
   "status" => "success",

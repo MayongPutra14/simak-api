@@ -88,6 +88,7 @@ final class AuthMiddleware
         }
 
         if ($context === null) {
+            error_log('[security] authentication rejected');
             $this->reject(401, 'Unauthorized', 'Sesi login tidak valid, silakan login kembali.');
         }
 
@@ -106,6 +107,7 @@ final class AuthMiddleware
 
         if (!in_array($context['role'], $allowed, true)) {
             error_log('[auth] rejected: role not allowed');
+            error_log('[security] authorization denied: role');
             $this->reject(403, 'Forbidden', $message);
         }
 
@@ -122,6 +124,7 @@ final class AuthMiddleware
 
         if ($zone === '') {
             error_log('[auth] rejected: leader zone missing');
+            error_log('[security] authorization denied: zone');
             $this->reject(403, 'Forbidden', $message);
         }
 

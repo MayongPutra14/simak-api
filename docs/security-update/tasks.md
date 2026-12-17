@@ -158,13 +158,13 @@ Frontend stack (planned at the bottom): React.js + Vite + Axios.
 - [x] Document frontend-rendering XSS risks for the later frontend phase.
 
 ### 5.4 Error Handling & Logging
-- [ ] Ensure production errors do not leak stack traces, paths, SQL, credentials, or configuration; keep local debugging controllable.
-- [ ] Update `api/logger.php` to mask/omit passwords, tokens, Authorization headers, cookies, and secrets; avoid logging raw sensitive auth data.
-- [ ] Add security event logging (login success/failure, refresh, reuse detection, logout, revocation, rejected auth, authorization failures) without sensitive values.
-- [ ] Review `finance_audit_logs` compatibility and avoid unnecessary new logging systems.
+- [x] Ensure production errors do not leak stack traces, paths, SQL, credentials, or configuration; keep local debugging controllable.
+- [x] Update `api/logger.php` to mask/omit passwords, tokens, Authorization headers, cookies, and secrets; avoid logging raw sensitive auth data.
+- [x] Add security event logging (login success/failure, refresh, reuse detection, logout, revocation, rejected auth, authorization failures) without sensitive values.
+- [x] Review `finance_audit_logs` compatibility and avoid unnecessary new logging systems.
 
 ### 5.5 Phase 5 Gate
-- [ ] Log hardening changes and pause for approval before starting Phase 6.
+- [x] Log hardening changes and pause for approval before starting Phase 6.
 
 ---
 

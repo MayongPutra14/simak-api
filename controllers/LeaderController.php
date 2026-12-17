@@ -46,6 +46,12 @@ class LeaderController
    */
   private function response($statusCode, $statusText, $message, $requestData = null)
   {
+    // Internal details stay in the log, never in the API response.
+    if ($statusCode >= 500) {
+      error_log('[api] ' . $message);
+      $message = 'Terjadi kesalahan pada server.';
+    }
+
     http_response_code($statusCode);
     $payload = [
       "status" => $statusText,
@@ -799,6 +805,12 @@ class LeaderController
       // rollback transaction on failure
       if ($this->conn->inTransaction()) {
         $this->conn->rollBack();
+      }
+
+      // Keep intentional business messages, never raw database errors.
+      if ($e instanceof \PDOException) {
+        error_log('[api] edit user database error: ' . $e->getMessage());
+        return $this->response(400, "failed", "Gagal memperbarui data pengguna.");
       }
 
       return $this->response(400, "failed", $e->getMessage());

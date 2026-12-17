@@ -26,15 +26,39 @@ function logIncomingRequest()
     $payload = $_POST;
   }
 
-  // 2. Sensor data sensitif (keamanan)
-  $sensitiveKeys = ['password', 'secret', 'token', 'pin'];
-  array_walk_recursive($payload, function (&$value, $key) use ($sensitiveKeys) {
-    if (in_array(strtolower($key), $sensitiveKeys)) {
-      $value = '********';
-    }
-  });
+  // 2. Redact sensitive values before anything is written to disk.
+  $sensitivePatterns = [
+    'password', 'passwd', 'token', 'secret', 'pin', 'authorization',
+    'cookie', 'csrf', 'api_key', 'apikey', 'credential', 'session',
+  ];
 
-  // 3. Catat informasi file jika ada upload file
+  $redact = function ($value, $key = '') use (&$redact, $sensitivePatterns) {
+    $lowerKey = strtolower((string) $key);
+    foreach ($sensitivePatterns as $pattern) {
+      if (strpos($lowerKey, $pattern) !== false) {
+        return '********';
+      }
+    }
+
+    if (is_array($value)) {
+      $clean = [];
+      foreach ($value as $childKey => $childValue) {
+        $clean[$childKey] = $redact($childValue, $childKey);
+      }
+      return $clean;
+    }
+
+    return $value;
+  };
+
+  $payload = $redact($payload);
+
+  // 3. Cap the payload so oversized bodies cannot flood the log.
+  if (strlen((string) json_encode($payload)) > 8192) {
+    $payload = '[payload truncated]';
+  }
+
+  // 4. Catat informasi file jika ada upload file
   $fileInfo = [];
   if (!empty($_FILES)) {
     foreach ($_FILES as $key => $file) {
@@ -46,7 +70,7 @@ function logIncomingRequest()
     }
   }
 
-  // 4. Susun struktur Log (Format JSON agar mudah dibaca/di-parsing nantinya)
+  // 5. Susun struktur Log (Format JSON agar mudah dibaca/di-parsing nantinya)
   $logData = [
     'timestamp' => $time,
     'ip' => $ip,

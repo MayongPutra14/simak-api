@@ -1,0 +1,19 @@
+# Deny direct access to server-side files and data.
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+
+  # Dotfiles and dot-directories (.env, .git, ...).
+  RewriteRule (^|/)\. - [F,L]
+
+  # Non-public project directories.
+  RewriteRule ^(config|database|docs|logs|prompts|scripts|vendor)/ - [F,L]
+
+  # Data and package files.
+  RewriteRule \.(sql|log|lock)$ - [F,L]
+  RewriteRule ^composer\.(json|lock)$ - [F,L]
+</IfModule>
+
+# Fallback when mod_rewrite is unavailable.
+<FilesMatch "^\.">
+  Require all denied
+</FilesMatch>

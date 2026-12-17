@@ -110,6 +110,7 @@ if (!function_exists('simak_config')) {
                 'app' => [
                     'env' => simak_env('APP_ENV', 'production'),
                     'url' => simak_env('APP_URL'),
+                    'debug' => simak_config_bool(simak_env('APP_DEBUG', 'false')),
                 ],
                 'cors' => [
                     'origins' => array_values(array_filter(array_map(

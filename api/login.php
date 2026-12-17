@@ -67,7 +67,7 @@ function recordLoginFailure(RateLimitService $limiter, string $nomorPorsi, strin
   } catch (Throwable $e) {
     error_log('[login] rate limit update failed: ' . $e->getMessage());
   }
-  error_log('[login] failed authentication attempt');
+  error_log('[security] login failure');
 }
 
 $stmt = $conn->prepare("SELECT id, nama_lengkap, nomor_porsi, role, password, zona, gambar, is_completed FROM users WHERE nomor_porsi = ?");
@@ -132,6 +132,8 @@ try {
 } catch (Throwable $e) {
   error_log('[login] rate limit reset failed: ' . $e->getMessage());
 }
+
+error_log('[security] login success');
 
 // CSRF token for cookie-authenticated refresh/logout calls.
 $csrf = new CsrfService();

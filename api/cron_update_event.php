@@ -42,5 +42,5 @@ try {
 
 } catch (Exception $e) {
   error_log("Cron Sync Error: " . $e->getMessage());
-  echo "Error executing event status sync: " . $e->getMessage();
+  echo "Error executing event status sync.\n";
 }

@@ -24,11 +24,13 @@ try {
     PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
   ]);
 } catch (\PDOException $e) {
+  error_log('[db] connection failed: ' . $e->getMessage());
   http_response_code(500);
+  $debug = in_array(simak_config('app.env'), ['local', 'testing'], true) && simak_config('app.debug');
   echo json_encode([
     "status" => "failed",
     "status_code" => "Internal Server Error",
-    "message" => "Database Error: " . $e->getMessage()
+    "message" => $debug ? 'Database Error: ' . $e->getMessage() : 'Koneksi database gagal.'
   ]);
   exit;
 }
