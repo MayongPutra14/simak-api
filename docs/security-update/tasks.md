@@ -25,24 +25,24 @@ Frontend stack (planned at the bottom): React.js + Vite + Axios.
 ## Phase 1 — Security Audit
 
 ### 1.1 Authentication & Session Audit
-- [ ] Inventory every authentication mechanism currently in use (PHP session via `api/auth.php`, session creation in `api/login.php`, payload `user_id` trust, frontend Local Storage assumptions).
-- [ ] Map every usage of `$_SESSION`, `session_start()`, `auth.php`, and `getAuthenticatedUser()` across `api/` and `controllers/`.
-- [ ] Identify every protected, public, and finance/attendance endpoint across `api/admin.php`, `api/leader.php`, `api/user.php`, `api/register.php`, `api/login.php`, and `api/cron_update_event.php`.
-- [ ] Document current authorization checks (role checks, zone checks, resource ownership) in `AdminController`, `LeaderController`, `UserController`, `AdminLeaderFinanceController`, `JamaahFinanceController`, `AttendanceRecapService`, and `ExchangeRateService`.
-- [ ] Identify every place where `user_id` or `role` is trusted from request payload instead of verified backend identity.
-- [ ] Audit current CORS headers and cookie settings in each entrypoint (`admin.php`, `leader.php`, `user.php`, `login.php`, `register.php`).
-- [ ] Audit `api/logger.php` and `finance_audit_logs` for sensitive data exposure and logging coverage.
-- [ ] Record all audit findings in `docs/security-update/implementation-log.md` before changing any code.
+- [x] Inventory every authentication mechanism currently in use (PHP session via `api/auth.php`, session creation in `api/login.php`, payload `user_id` trust, frontend Local Storage assumptions).
+- [x] Map every usage of `$_SESSION`, `session_start()`, `auth.php`, and `getAuthenticatedUser()` across `api/` and `controllers/`.
+- [x] Identify every protected, public, and finance/attendance endpoint across `api/admin.php`, `api/leader.php`, `api/user.php`, `api/register.php`, `api/login.php`, and `api/cron_update_event.php`.
+- [x] Document current authorization checks (role checks, zone checks, resource ownership) in `AdminController`, `LeaderController`, `UserController`, `AdminLeaderFinanceController`, `JamaahFinanceController`, `AttendanceRecapService`, and `ExchangeRateService`.
+- [x] Identify every place where `user_id` or `role` is trusted from request payload instead of verified backend identity.
+- [x] Audit current CORS headers and cookie settings in each entrypoint (`admin.php`, `leader.php`, `user.php`, `login.php`, `register.php`).
+- [x] Audit `api/logger.php` and `finance_audit_logs` for sensitive data exposure and logging coverage.
+- [x] Record all audit findings in `docs/security-update/implementation-log.md` before changing any code.
 
 ### 1.2 Database & Configuration Audit
-- [ ] Review `database/schema.sql` and `database/migrations.sql`: engines, column types, `users.id` type, existing indexes, and foreign key compatibility for `user_sessions` and `refresh_token_history`.
-- [ ] Review configuration handling in `api/koneksi.php` (gitignored), `api/koneksi-example.php`, and all hardcoded secret/credential locations.
-- [ ] Review PHP error handling, `error_reporting`, `display_errors`, and production debug configuration.
-- [ ] Review file upload handling (`uploads/`, `events.file_path`) and input validation paths.
+- [x] Review `database/schema.sql` and `database/migrations.sql`: engines, column types, `users.id` type, existing indexes, and foreign key compatibility for `user_sessions` and `refresh_token_history`.
+- [x] Review configuration handling in `api/koneksi.php` (gitignored), `api/koneksi-example.php`, and all hardcoded secret/credential locations.
+- [x] Review PHP error handling, `error_reporting`, `display_errors`, and production debug configuration.
+- [x] Review file upload handling (`uploads/`, `events.file_path`) and input validation paths.
 
 ### 1.3 Phase 1 Gate
-- [ ] Produce a brief Security Audit Report summary and confirm findings with the user.
-- [ ] Pause for approval before starting Phase 2.
+- [x] Produce a brief Security Audit Report summary and confirm findings with the user.
+- [x] Pause for approval before starting Phase 2.
 
 ---
 
