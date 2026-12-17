@@ -54,16 +54,16 @@ Frontend stack (planned at the bottom): React.js + Vite + Axios.
 - [x] Ensure secrets remain outside source control and gitignored.
 
 ### 2.2 JWT Library & Token Service
-- [ ] Ask permission before adding a maintained JWT library compatible with PHP 8.2/8.3 (e.g., Firebase PHP-JWT via Composer or vendored dependency).
-- [ ] Implement a central token service: Access Token generation/validation with pinned algorithm and claim validation (`iss`, `aud`, `sub`, `iat`, `nbf`, `exp`, `jti`, `sid`).
-- [ ] Implement cryptographically secure opaque Refresh Token generation and SHA-256 hashing; never persist raw tokens.
-- [ ] Ensure JWT signing/verification uses the library only (no manual crypto).
+- [x] Ask permission before adding a maintained JWT library compatible with PHP 8.2/8.3 (e.g., Firebase PHP-JWT via Composer or vendored dependency).
+- [x] Implement a central token service: Access Token generation/validation with pinned algorithm and claim validation (`iss`, `aud`, `sub`, `iat`, `nbf`, `exp`, `jti`, `sid`).
+- [x] Implement cryptographically secure opaque Refresh Token generation and SHA-256 hashing; never persist raw tokens.
+- [x] Ensure JWT signing/verification uses the library only (no manual crypto).
 
 ### 2.3 Database Migrations (Approval Required)
-- [ ] Propose migrations for `user_sessions` (id, user_id, unique session_id, refresh_token_hash, expires_at, revoked_at, created_at, last_used_at, user_agent).
-- [ ] Propose migrations for `refresh_token_history` (id, session_id, token_hash, used_at) with indexes/constraints.
-- [ ] Ask explicit permission before creating any table or index.
-- [ ] After approval, append exact SQL to `database/migrations.sql`, update `database/schema.sql`, and document rollback considerations in the implementation log.
+- [x] Propose migrations for `user_sessions` (id, user_id, unique session_id, refresh_token_hash, expires_at, revoked_at, created_at, last_used_at, user_agent).
+- [x] Propose migrations for `refresh_token_history` (id, session_id, token_hash, used_at) with indexes/constraints.
+- [x] Ask explicit permission before creating any table or index.
+- [x] After approval, append exact SQL to `database/migrations.sql`, update `database/schema.sql`, and document rollback considerations in the implementation log.
 
 ### 2.4 Session Validation & Rotation
 - [ ] Implement session lookup/validation: active status, absolute 4-hour expiry, revoked status, existing user check, and current role/zone retrieval from `users`.

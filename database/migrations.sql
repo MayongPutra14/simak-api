@@ -228,3 +228,59 @@ CREATE TABLE `finance_audit_logs` (
   KEY `idx_actor` (`actor_id`),
   KEY `idx_action_created` (`action_type`,`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- ========================================================
+-- SIMAK — Security Update: Session & Refresh Token schema
+-- Date: 2026-12-17
+--
+-- Additive migration only:
+--   * Creates 2 new tables: user_sessions, refresh_token_history.
+--   * Does NOT alter, drop, or recreate any existing table or data.
+--
+-- Reference: docs/security-update/prd-security-update.md §5.2
+--            docs/security-update/tasks.md Phase 2.3
+--
+-- Rollback:
+--   DROP TABLE IF EXISTS `refresh_token_history`;
+--   DROP TABLE IF EXISTS `user_sessions`;
+--
+-- Type notes:
+--   * user_sessions.user_id is signed INT(11) to match users.id.
+--   * Token hash columns are ASCII/binary so comparisons are exact.
+--   * refresh_token_history has no FK so history can outlive sessions.
+-- ========================================================
+
+-- --------------------------------------------------------
+-- Table structure for table `user_sessions`
+-- --------------------------------------------------------
+
+CREATE TABLE `user_sessions` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `user_id` int(11) NOT NULL,
+  `session_id` varchar(64) NOT NULL,
+  `refresh_token_hash` char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `expires_at` datetime NOT NULL,
+  `revoked_at` datetime DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `last_used_at` datetime DEFAULT NULL,
+  `user_agent` varchar(500) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_session_id` (`session_id`),
+  KEY `idx_user_id` (`user_id`),
+  KEY `idx_expires_at` (`expires_at`),
+  CONSTRAINT `fk_user_sessions_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- --------------------------------------------------------
+-- Table structure for table `refresh_token_history`
+-- --------------------------------------------------------
+
+CREATE TABLE `refresh_token_history` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `session_id` varchar(64) NOT NULL,
+  `token_hash` char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `used_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  KEY `idx_session_id` (`session_id`),
+  UNIQUE KEY `uq_session_token` (`session_id`,`token_hash`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;

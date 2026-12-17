@@ -90,3 +90,65 @@ Await user approval of the proposed Phase 2.1 (Configuration & Dependencies) fil
 - `git check-ignore` confirmed `.env`, `vendor/autoload.php`, and `api/koneksi.php` are ignored; `.env.example` is tracked.
 - DB connectivity via `api/koneksi.php` not verified: local MySQL and Apache are not running (`SQLSTATE[HY000] [2002]` connection refused). Config resolved the correct DSN values; re-run a `SELECT 1` through `api/koneksi.php` after starting MySQL.
 - Notes: `AHMAD_SANUSI_API_KEY` is empty in local `.env`, so hadith/doa proxy endpoints need the key set (recommend rotating the previously hardcoded key). `api/koneksi.php` still echoes the PDO exception message on DB failure (existing behavior preserved; planned for Phase 5.4).
+
+---
+
+## 2026-12-17 — Phase 2.2: JWT Library & Token Service (Completed)
+
+**Status:** Completed; awaiting approval before Phase 2.3.
+**Database changes:** None. Endpoints, middleware, and `login.php` untouched.
+
+### Files created / modified
+
+- `composer.json` (modified): added PSR-4 autoload `Simak\` → `src/`; ran `composer dump-autoload`.
+- `src/Auth/TokenService.php` (new):
+  - Constructor reads `jwt.secret`, `jwt.issuer`, `jwt.audience`, `jwt.access_ttl` from `config/config.php` (requires it if not loaded yet). Algorithm hardcoded to `HS256` via `Firebase\JWT\Key`.
+  - `issueAccessToken(array $user, string $sessionId): string` — claims `iss`, `aud`, `sub` (int), `iat`, `nbf`, `exp` (iat + `ACCESS_TOKEN_TTL`), `jti` (32-hex random), `sid`; no role/zone claims.
+  - `validateAccessToken(string $jwt): array` — `JWT::decode` with pinned HS256 key (rejects other algs, including `none`), converts library failures to `TokenException`, then explicitly verifies `iss`, `aud` (string or array), `sub` (positive int), `iat`/`nbf`/`exp` (ints), `jti` and `sid` (non-empty strings). Returns validated claims. No clock leeway (library default 0).
+  - `generateRefreshToken(): string` — `bin2hex(random_bytes(32))` (64 hex chars).
+  - `hashRefreshToken(string $token): string` — `hash('sha256', $token)` (64 hex chars).
+  - All JWT signing/verification goes through the library; no manual crypto.
+- `src/Auth/TokenException.php` (new): typed `Simak\Auth\TokenException extends \RuntimeException` for service failures. Not wired into any endpoint yet.
+
+### Tests / verification
+
+- `php -l` passed on `src/Auth/TokenService.php`, `src/Auth/TokenException.php`; `composer dump-autoload` succeeded.
+- CLI smoke test (30 checks, all passed):
+  - Round-trip: `sub=7`, `sid`, `iss`, `aud`, `exp-iat=900`, `nbf=iat`, `jti` 32-hex, header `alg=HS256`, no role/zone claims.
+  - Rejections: tampered signature, tampered payload, wrong `iss`, wrong `aud`, expired token (message "Access token has expired."), HS512-alg token, `alg=none`, empty/garbage token, string `sub`, missing `sid`, missing `jti`, empty `sid` / missing user id on issue.
+  - Audience array containing expected audience accepted.
+  - Refresh token: 64 hex, two calls differ, SHA-256 hash deterministic/64-hex/differs per token and does not equal raw token.
+- Test script kept outside the repo in the temp directory; nothing added to the project.
+
+---
+
+## 2026-12-17 — Phase 2.3: Database Migrations (Completed)
+
+**Status:** Completed; awaiting approval before Phase 2.4.
+**Files modified:** `database/migrations.sql` (new 2026-12-17 section appended), `database/schema.sql` (both tables added in dump sections: CREATE TABLE, Indexes, AUTO_INCREMENT, Constraints).
+**No existing tables or `users` data altered.** No PHP changes.
+
+### Database changes (applied to local `simak_db`)
+
+Created 2 InnoDB tables (charset `utf8mb4`, collation `utf8mb4_general_ci`):
+
+- `user_sessions`: `id BIGINT(20) AUTO_INCREMENT PK`, `user_id INT(11) NOT NULL`, `session_id VARCHAR(64) NOT NULL`, `refresh_token_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL`, `expires_at DATETIME NOT NULL`, `revoked_at DATETIME NULL`, `created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP`, `last_used_at DATETIME NULL`, `user_agent VARCHAR(500) NULL`.
+  - `UNIQUE KEY uq_session_id (session_id)`, `KEY idx_user_id (user_id)`, `KEY idx_expires_at (expires_at)`.
+  - `CONSTRAINT fk_user_sessions_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE`.
+- `refresh_token_history`: `id BIGINT(20) AUTO_INCREMENT PK`, `session_id VARCHAR(64) NOT NULL`, `token_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL`, `used_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP`.
+  - `KEY idx_session_id (session_id)`, `UNIQUE KEY uq_session_token (session_id, token_hash)`.
+  - No FK, so history can outlive session rows.
+
+**Rollback SQL** (documented in `migrations.sql` header):
+```sql
+DROP TABLE IF EXISTS `refresh_token_history`;
+DROP TABLE IF EXISTS `user_sessions`;
+```
+
+### Tests / verification
+
+- Live connectivity via `api/koneksi.php`: `SELECT 1` OK; server MariaDB 10.4.32; database `simak_db`; `users` engine InnoDB, `users.id` = `int(11) NOT NULL AUTO_INCREMENT PRIMARY KEY` (180 rows) — FK-compatible.
+- Migration section executed against local `simak_db`; both tables created.
+- Verification queries confirmed: correct columns/types/defaults/nullability/auto_increment; `ascii`/`ascii_bin` on both hash columns; all indexes present; FK `fk_user_sessions_user` → `users(id)` with `ON DELETE CASCADE`.
+- Existing 12 tables unchanged; `users` row count still 180.
+- `database/schema.sql` imported cleanly into a throwaway database (`simak_schema_check_tmp`, 14 tables, `user_sessions` FK present), then dropped.
