@@ -4,22 +4,9 @@ use Simak\Auth\CsrfService;
 use Simak\Auth\SessionService;
 use Simak\Auth\TokenService;
 
-$origin = $_SERVER['HTTP_ORIGIN'] ?? '';
-
-// Credentialed requests cannot use a wildcard origin.
-if ($origin !== '') {
-  header("Access-Control-Allow-Origin: $origin");
-  header('Vary: Origin');
-}
-header("Access-Control-Allow-Credentials: true");
-header("Content-Type: application/json");
-header("Access-Control-Allow-Methods: POST, OPTIONS");
-header("Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With, X-CSRF-Token");
-
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-  http_response_code(200);
-  exit();
-}
+// SHARED HTTP SECURITY (CORS, headers, preflight)
+$httpSecurityProfile = 'logout';
+require_once __DIR__ . '/http.php';
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
   header('Allow: POST, OPTIONS');

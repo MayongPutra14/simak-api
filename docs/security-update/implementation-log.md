@@ -453,3 +453,51 @@ Rollback: `DROP TABLE IF EXISTS `login_rate_limits`;`. No user FK (unknown accou
   - **403 checks:** jamaah/leader on `admin.php`, jamaah/admin on `leader.php`, admin on `user.php` protected action, leader without zone, leader cross-zone user detail/edit, jamaah cross-user `get_my_attendance` / `update_user_profile` / `submit_attendance`, admin/leader on jamaah finance, jamaah on admin finance, leader admin-only finance action, leader cross-zone attendance event detail/history.
   - **Success/regression checks:** admin/leader `get_users_list`, `get_finance_overview`, `get_attendance_recap`, `get_event_attendance_detail`; leader `create_user` forced `role='user'` with server zone; admin/leader/jamaah `update_password` changed only authenticated self and ignored payload target; `get_profile` returned authenticated user only; `update_user_profile` self and admin target; `get_event_dashboard`/`get_events`; jamaah finance summary; public hadith/doa/exchange-rate actions not 401/403; `check-auth.php` valid Bearer 200 and missing token 401; legacy fallback accepted admin PHPSESSID with flag on and rejected jamaah with 403; legacy-only rejected 401 with flag off while Bearer still works 200; `cron_update_event.php` CLI completed without path error.
 - Post-test DB cleaned: `users=180`, `user_sessions=0`, `refresh_token_history=0`, `login_rate_limits=0`, zero temporary test users/rows remaining; `.env` restored to original local value (`AUTH_LEGACY_SESSION_FALLBACK=true`); no secrets/tokens recorded in this log.
+
+---
+
+## 2026-12-17 — Phase 5.1: CORS & HTTP Security Headers (Completed)
+
+**Status:** Completed; awaiting approval before Phase 5.2.
+**Database changes:** None. No schema, table, data, migration, or config file changes.
+
+### Files created / modified
+
+- `src/Http/HttpSecurity.php` (new): centralized HTTP security handler.
+  - Uses `cors.origins` from `FRONTEND_ORIGINS` as the exact-match origin allowlist.
+  - `OPTIONS` preflight for allowed origins returns `200` with restricted `Access-Control-Allow-Methods` and `Access-Control-Allow-Headers`; requests with an untrusted `Origin` return `403` JSON with no `Access-Control-Allow-*` approval headers.
+  - Sets `Vary: Origin`; sends `Access-Control-Allow-Origin` and `Access-Control-Allow-Credentials: true` only for allowed origins.
+  - Sets `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`, and `X-Frame-Options: DENY`.
+  - Sends `Strict-Transport-Security: max-age=31536000; includeSubDomains` only when `APP_ENV=production` over HTTPS (detected via HTTPS server vars/port/`X-Forwarded-Proto`).
+  - Enforces HTTPS in production for authentication profiles (`login`, `register`, `refresh`, `logout`, `check-auth`) with generic `403` JSON; local/development unchanged.
+- `api/http.php` (new): shared entrypoint bootstrap that loads `config/config.php` and calls `HttpSecurity::apply()` for the selected profile.
+- `api/admin.php`, `api/leader.php`, `api/user.php` (modified): replaced per-file reflected CORS/preflight blocks with profile `api`; allowed methods `GET, POST, OPTIONS`; headers `Content-Type, Authorization, X-Requested-With`; content-type `application/json; charset=UTF-8`.
+- `api/login.php`, `api/register.php` (modified): replaced CORS/preflight blocks with profile `login` / `register`; allowed methods `POST, GET, OPTIONS`; headers `Content-Type, Authorization, X-Requested-With`; content-type `application/json`.
+- `api/refresh.php`, `api/logout.php` (modified): replaced CORS/preflight blocks with profiles `refresh` / `logout`; allowed methods `POST, OPTIONS`; headers `Content-Type, Authorization, X-Requested-With, X-CSRF-Token`; content-type `application/json`.
+- `api/check-auth.php` (modified): replaced CORS/preflight block with profile `check-auth`; allowed methods `GET, OPTIONS`; headers `Content-Type, Authorization, X-Requested-With`; content-type `application/json`.
+- `api/cron_update_event.php`: unchanged (CLI/localhost only, not a browser API endpoint).
+
+### Behavior summary
+
+- Existing response bodies, status codes, JSON contracts, role boundaries, CSRF checks, cookies, and temporary `AUTH_LEGACY_SESSION_FALLBACK` behavior are preserved for trusted/no-Origin requests.
+- Requests with an allowlisted `Origin` receive exact-origin CORS headers; requests with an untrusted `Origin` (including preflight) are rejected with HTTP `403` `{"status":"failed","status_code":"Forbidden","message":"Origin tidak diizinkan."}`.
+- Requests without an `Origin` header remain accepted and receive no `Access-Control-Allow-*` headers; `OPTIONS` without `Origin` still returns `200`.
+- Security headers are emitted on normal responses, errors (`401`/`405`), rejections, and preflight responses.
+- Local/development requests emit no HSTS; production HTTPS responses emit HSTS. Production plain-HTTP requests to authentication endpoints are rejected before body/session processing.
+
+### Tests / verification
+
+- `php -l` passed on all 10 new/modified PHP files (`src/Http/HttpSecurity.php`, `api/http.php`, `api/admin.php`, `api/leader.php`, `api/user.php`, `api/login.php`, `api/refresh.php`, `api/logout.php`, `api/check-auth.php`, `api/register.php`).
+- `composer dump-autoload -o` succeeded (75 classes).
+- Live HTTP checks against local Apache/MySQL (`http://localhost/simak_api/api`):
+  - All 8 HTTP entrypoints: allowed-origin preflight returned `200` with exact `Access-Control-Allow-Origin: http://localhost:5173`, `Access-Control-Allow-Credentials: true`, `Vary: Origin`, expected restricted `Access-Control-Allow-Methods`/`Access-Control-Allow-Headers`, and all security headers.
+  - All 8 entrypoints: untrusted origin (`https://evil.example`) returned `403` JSON with `Vary: Origin` and no `Access-Control-Allow-*` headers.
+  - `check-auth.php` with allowed origin and no token returned `401`, preserved response body, and included CORS/security headers; without `Origin` returned `401` with no `Access-Control-Allow-*` headers.
+  - `refresh.php` `GET` with allowed origin returned `405` with `Allow: POST, OPTIONS`, CORS/security headers; `POST` without CSRF returned generic `401` and cleared `simak_refresh`/`simak_csrf` cookies as before.
+  - `logout.php` without CSRF returned generic `401`; `login.php` empty JSON payload returned generic `400`; both preserved existing response shapes.
+  - `OPTIONS` without `Origin` returned `200`.
+  - No `Strict-Transport-Security` header emitted locally (`APP_ENV=local`).
+- Production behavior simulation (temporary external router setting `APP_ENV=production`, not committed):
+  - Plain HTTP `check-auth.php` returned `403` HTTPS-required JSON.
+  - HTTPS-detected request (`X-Forwarded-Proto: https`) returned normal `401` and included `Strict-Transport-Security: max-age=31536000; includeSubDomains`.
+- Post-test cleanup: temporary external test files removed; no database rows or project files beyond the listed Phase 5.1 changes modified.

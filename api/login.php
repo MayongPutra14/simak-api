@@ -5,23 +5,9 @@ use Simak\Auth\RateLimitService;
 use Simak\Auth\SessionService;
 use Simak\Auth\TokenService;
 
-$origin = $_SERVER['HTTP_ORIGIN'] ?? '';
-
-// Credentialed requests cannot use a wildcard origin, so reflect the
-// request origin and let the auth cookies travel with the login call.
-if ($origin !== '') {
-  header("Access-Control-Allow-Origin: $origin");
-  header('Vary: Origin');
-}
-header("Access-Control-Allow-Credentials: true");
-header("Content-Type: application/json");
-header("Access-Control-Allow-Methods: POST, GET, OPTIONS");
-header("Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With");
-
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-  http_response_code(200);
-  exit();
-}
+// SHARED HTTP SECURITY (CORS, headers, preflight)
+$httpSecurityProfile = 'login';
+require_once __DIR__ . '/http.php';
 
 require_once __DIR__ . '/koneksi.php'; // also loads config/config.php
 require_once __DIR__ . '/auth.php';    // legacy PHP session (temporary)

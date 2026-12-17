@@ -142,10 +142,10 @@ Frontend stack (planned at the bottom): React.js + Vite + Axios.
 ## Phase 5 — Security Hardening
 
 ### 5.1 CORS & HTTP Security Headers
-- [ ] Replace per-entrypoint wildcard/reflected CORS with a centralized allowlist driven by environment configuration.
-- [ ] Set `Vary: Origin`, restrict methods/headers, allow credentials only for trusted origins, and handle `OPTIONS` preflight correctly.
-- [ ] Add security headers (`X-Content-Type-Options: nosniff`, `Referrer-Policy`, appropriate CSP/frame protection, HSTS for HTTPS production).
-- [ ] Enforce HTTPS for authentication endpoints in production.
+- [x] Replace per-entrypoint wildcard/reflected CORS with a centralized allowlist driven by environment configuration.
+- [x] Set `Vary: Origin`, restrict methods/headers, allow credentials only for trusted origins, and handle `OPTIONS` preflight correctly.
+- [x] Add security headers (`X-Content-Type-Options: nosniff`, `Referrer-Policy`, appropriate CSP/frame protection, HSTS for HTTPS production).
+- [x] Enforce HTTPS for authentication endpoints in production.
 
 ### 5.2 SQL Injection & Input Validation
 - [ ] Audit all controllers for string-concatenated SQL and replace with PDO prepared statements where found.
