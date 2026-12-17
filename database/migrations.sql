@@ -200,6 +200,9 @@ ALTER TABLE `organization_transactions`
 --   * before_values is NULL only on create; after_values is never NULL.
 --   * No updated_at and no changed_keys column: audit rows are append-only
 --     and changed keys are derived at read time.
+
+
+-- LATEST TABLE
 -- ========================================================
 
 -- --------------------------------------------------------
