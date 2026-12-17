@@ -240,3 +240,49 @@ DROP TABLE IF EXISTS `user_sessions`;
 - Rehash test: user seeded with bcrypt cost 4 logged in → hash upgraded to cost 10, password still verifies, response contains no hash; second login with current cost leaves hash unchanged; leading/trailing spaces in `nomor_porsi` trimmed. (DB left clean: `users=180`, `user_sessions=0`, `refresh_token_history=0`.)
 - Test scripts kept in the external temp directory; nothing added to the project.
 - Note: login response emits two `PHPSESSID` `Set-Cookie` headers (pre-regeneration and post-regeneration) — pre-existing behavior of `session_start()` + `session_regenerate_id(true)`, browsers apply the last value.
+
+---
+
+## 2026-12-17 — Phase 3.2: Refresh Endpoint (`POST /api/refresh.php`) (Completed)
+
+**Status:** Completed; awaiting approval before Phase 3.3.
+**Database changes:** None (uses existing `user_sessions` / `refresh_token_history`; no schema or migration edits).
+
+### Files created / modified
+
+- `src/Auth/AuthCookie.php` (modified): added `getRefreshToken(): ?string` — reads only `$_COOKIE['simak_refresh']`, returns null for missing/empty/non-string values.
+- `api/refresh.php` (new): refresh endpoint; no legacy PHP session started, body ignored.
+
+### Endpoint behavior — `POST /api/refresh.php`
+
+- **Method:** `OPTIONS` → 200 preflight; `POST` allowed; any other method → HTTP 405 `{"status":"failed","status_code":"Method Not Allowed","message":"Metode tidak diizinkan"}` with `Allow: POST, OPTIONS` (checked before DB/config load).
+- **Input:** refresh token read **only** from the `simak_refresh` cookie via `AuthCookie::getRefreshToken()`. Tokens supplied in JSON body, form body, or query string without the cookie are ignored and rejected as missing.
+- **Processing:** `SessionService::rotateRefreshToken()` validates active/non-expired session and user existence, swaps the refresh hash atomically, records the old hash in `refresh_token_history`, and detects reuse (inside ~5s grace window → `reused` without revoking; outside → session revoked). On success, `TokenService::issueAccessToken(['id' => userId], sessionId)` mints a new 15-minute JWT from the rotated row's fresh `userId`/`sessionId` (no role/zone claims).
+- **Success response (HTTP 200):**
+  ```json
+  {
+    "status": "success",
+    "message": "Token refreshed successfully",
+    "data": { "accessToken": "<new_jwt_access_token>" }
+  }
+  ```
+  Never includes refresh token, session id, password, or hash.
+- **Success cookie:** rotated raw token set via `AuthCookie::setRefreshToken()`: `Set-Cookie: simak_refresh=<new 64 hex>; path=/simak_api/api; HttpOnly; SameSite=Lax` locally — no `Expires`/`Max-Age`, no `Domain`.
+- **Failure response (HTTP 401):** `invalid`, `expired`, `revoked`, `reused`, malformed token, or missing cookie all return the identical body `{"status":"failed","status_code":"Unauthorized","message":"Sesi tidak valid atau telah berakhir. Silakan login kembali."}` and clear the cookie via `AuthCookie::clearRefreshToken()` (empty/deleted value, past `expires`, same path/attributes). Only the `SessionException` reason constant is written to `error_log` (no token values).
+- **Unexpected failure (HTTP 500):** DB/token-minting exceptions return generic `Refresh gagal diproses`, reason logged, cookie not cleared.
+- **CSRF behavior:** not yet implemented — `refresh.php` currently relies on cookie attributes only. CSRF token binding/validation for refresh (and logout) is scheduled in Phase 3.5; documented here as pending.
+- **Unchanged:** CORS origin reflection (centralized in Phase 5), legacy PHP session behavior, `login.php`.
+
+### Tests / verification
+
+- `php -l` passed on `api/refresh.php` and `src/Auth/AuthCookie.php`.
+- HTTP suite against `http://localhost/simak_api/api/refresh.php` with a disposable test user (30/30 checks passed; cleanup left `users=180`, `user_sessions=0`, `refresh_token_history=0`):
+  - valid rotation → 200 with PRD shape, new 64-hex cookie with correct attributes and no Expires/Max-Age, new JWT (`sub`/`sid` match, `exp-iat=900`, no role/zona, validates via `TokenService`), no secrets in body; DB hash = SHA-256(new), old hash in history, `expires_at` unchanged (no sliding), `last_used_at` set;
+  - old token replay inside grace → 401 generic + cookie cleared, session not revoked and hash unchanged; new token still rotates successfully;
+  - old token replay outside grace (history backdated 10s) → 401 + cookie cleared, session revoked; latest token then → 401 + clear;
+  - expired session (backdated `expires_at`) → 401 + cookie cleared, session not revoked, hash unchanged;
+  - revoked session → 401 + cookie cleared;
+  - missing cookie, garbage cookie, token only in JSON / query / form → 401 + cookie cleared; the untouched session remained active and usable;
+  - `GET`/`PUT` → 405 with `Allow: POST` and no cookie change; `OPTIONS` → 200 preflight;
+  - consecutive rotations with the latest token succeed with the same `sid`.
+- Test script kept in the external temp directory; nothing added to the project.

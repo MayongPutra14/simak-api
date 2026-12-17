@@ -6,12 +6,22 @@ declare(strict_types=1);
 namespace Simak\Auth;
 
 /**
- * Sends and clears the HttpOnly refresh token cookie.
+ * Reads, sends, and clears the HttpOnly refresh token cookie.
  * No Expires/Max-Age is set, so the browser treats it as a session cookie.
  */
 final class AuthCookie
 {
     public const COOKIE_NAME = 'simak_refresh';
+
+    /**
+     * Read the raw refresh token from the request cookie, or null when missing.
+     */
+    public static function getRefreshToken(): ?string
+    {
+        $value = $_COOKIE[self::COOKIE_NAME] ?? null;
+
+        return is_string($value) && $value !== '' ? $value : null;
+    }
 
     public static function setRefreshToken(string $token): void
     {

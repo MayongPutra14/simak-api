@@ -87,10 +87,10 @@ Frontend stack (planned at the bottom): React.js + Vite + Axios.
 - [x] Document exact endpoint, payload, response, cookie behavior, and test results in the implementation log.
 
 ### 3.2 Refresh (`POST /api/refresh.php`)
-- [ ] Read Refresh Token only from the HttpOnly cookie; reject tokens from JSON, form, query, Local Storage, or Session Storage.
-- [ ] Validate token and session, enforce absolute expiration, detect reuse, rotate token, and issue a new Access Token.
-- [ ] Return the PRD refresh response shape and clear auth cookies on failure.
-- [ ] Document exact endpoint, payload, cookie behavior, CSRF behavior, and test results.
+- [x] Read Refresh Token only from the HttpOnly cookie; reject tokens from JSON, form, query, Local Storage, or Session Storage.
+- [x] Validate token and session, enforce absolute expiration, detect reuse, rotate token, and issue a new Access Token.
+- [x] Return the PRD refresh response shape and clear auth cookies on failure.
+- [x] Document exact endpoint, payload, cookie behavior, CSRF behavior, and test results.
 
 ### 3.3 Logout (`POST /api/logout.php`)
 - [ ] Identify and revoke the current session in MySQL, invalidate the Refresh Token, clear the cookie, and return success.
