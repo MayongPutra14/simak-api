@@ -63,3 +63,30 @@ Live record of completed changes, files touched, database changes, API behavior,
 ### Next Step
 
 Await user approval of the proposed Phase 2.1 (Configuration & Dependencies) file/config changes before implementation.
+
+---
+
+## 2026-12-17 — Phase 2.1: Environment Configuration & Dependencies (Completed)
+
+**Status:** Completed; awaiting approval before Phase 2.2.
+**Database changes:** None.
+
+### Files created / modified
+
+- `composer.json`, `composer.lock` (new): adds `firebase/php-jwt` `v7.3.1` and `vlucas/phpdotenv` `v5.8.1`. Firebase PHP-JWT was pinned to `^7.3` because Composer 2.10 blocks all 6.x releases (security advisory `PKSA-y2cr-5h3j-g3ys`). `vendor/` installed locally and gitignored.
+- `.env.example` (new, tracked): placeholder template for `APP_ENV`, `APP_URL`, `FRONTEND_ORIGINS`, `JWT_SECRET`, `JWT_ISSUER`, `JWT_AUDIENCE`, `ACCESS_TOKEN_TTL=900`, `REFRESH_TOKEN_TTL=14400`, `COOKIE_SECURE`, `COOKIE_SAMESITE`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASS`, `AHMAD_SANUSI_API_KEY`, `AHMAD_SANUSI_BASE_URL`.
+- `.env` (new, gitignored): local DB settings (`localhost:3306/simak_db`, user `root`, empty password), generated 64-hex local `JWT_SECRET`, `COOKIE_SECURE=false`, `COOKIE_SAMESITE=Lax`, local frontend origins. `AHMAD_SANUSI_API_KEY` left empty (placeholder) pending key rotation.
+- `config/config.php` (new): loads Composer autoloader and `.env` via `Dotenv::createImmutable(...)->safeLoad()`; exposes read-only `simak_config()` accessor with groups `app`, `cors`, `jwt`, `cookie`, `db`, `external` and dotted lookup (`simak_config('db.host')`). Validates required keys, `JWT_SECRET` length (>= 32), `APP_ENV` allowlist, `COOKIE_SAMESITE` allowlist, positive TTLs. Config errors return a generic JSON 500 naming only the missing/invalid key, never values. No token logic included.
+- `api/koneksi.php` (modified, gitignored): requires `config/config.php`; DB credentials and `AHMAD_SANUSI_API_KEY` / `AHMAD_SANUSI_BASE_URL` constants now read from config. DSN, PDO options, and error behavior unchanged.
+- `api/koneksi-example.php` (modified): env-based template with the duplicated placeholder `define` removed.
+- `.gitignore` (modified): `/vendor/` added; `.env` already ignored; `api/koneksi.php` remains ignored.
+
+### Tests / verification
+
+- `php -l` passed on `config/config.php`, `api/koneksi.php`, `api/koneksi-example.php`.
+- Config-load smoke check: loaded expected `APP_ENV`, 3 CORS origins, `JWT_ISSUER`, TTLs 900/14400, cookie flags, `DB_*` values, secret length 64; dotted lookup and unknown-key fallback worked.
+- Autoload smoke check: `Firebase\JWT\JWT` and `Dotenv\Dotenv` classes load (`firebase/php-jwt v7.3.1`, `vlucas/phpdotenv v5.8.1`).
+- Negative validation test: short `JWT_SECRET` rejected (exit 1) with a key-only message.
+- `git check-ignore` confirmed `.env`, `vendor/autoload.php`, and `api/koneksi.php` are ignored; `.env.example` is tracked.
+- DB connectivity via `api/koneksi.php` not verified: local MySQL and Apache are not running (`SQLSTATE[HY000] [2002]` connection refused). Config resolved the correct DSN values; re-run a `SELECT 1` through `api/koneksi.php` after starting MySQL.
+- Notes: `AHMAD_SANUSI_API_KEY` is empty in local `.env`, so hadith/doa proxy endpoints need the key set (recommend rotating the previously hardcoded key). `api/koneksi.php` still echoes the PDO exception message on DB failure (existing behavior preserved; planned for Phase 5.4).

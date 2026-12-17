@@ -1,13 +1,20 @@
 <?php
 // api/koneksi.php
-define('YOUR_NAME_CREDENTIAL', 'YOUR_VALUE');
-define('YOUR_NAME_CREDENTIAL', 'YOUR_VALUE');
+//
+// Database and external service credentials are read from config/config.php,
+// which loads the project .env file. Copy .env.example to .env and fill it in.
+// This is the tracked template; the real api/koneksi.php is gitignored.
 
-$host = "YOUR_HOST";
-$db = "YOUR_DB";
-$user = "YOUR_USER_NAME";
-$pass = "YOUR_PASSWORD";
-$port = "YOUR_PORT";
+require_once __DIR__ . '/../config/config.php';
+
+define('AHMAD_SANUSI_API_KEY', simak_config('external.ahmad_sanusi_api_key'));
+define('AHMAD_SANUSI_BASE_URL', simak_config('external.ahmad_sanusi_base_url'));
+
+$host = simak_config('db.host');
+$db = simak_config('db.name');
+$user = simak_config('db.user');
+$pass = simak_config('db.pass');
+$port = simak_config('db.port');
 
 
 try {
@@ -25,4 +32,3 @@ try {
   ]);
   exit;
 }
-?>

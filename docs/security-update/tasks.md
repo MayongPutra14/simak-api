@@ -49,9 +49,9 @@ Frontend stack (planned at the bottom): React.js + Vite + Axios.
 ## Phase 2 — Backend Authentication Foundation
 
 ### 2.1 Environment Configuration
-- [ ] Propose centralized environment configuration (`.env` or equivalent) covering `APP_ENV`, `APP_URL`, `FRONTEND_ORIGINS`, `JWT_SECRET` (or key paths), `JWT_ISSUER`, `JWT_AUDIENCE`, `ACCESS_TOKEN_TTL`, `REFRESH_TOKEN_TTL`, `COOKIE_SECURE`, `COOKIE_SAMESITE`.
-- [ ] Ask permission before creating/editing configuration files and updating `api/koneksi-example.php`.
-- [ ] Ensure secrets remain outside source control and gitignored.
+- [x] Propose centralized environment configuration (`.env` or equivalent) covering `APP_ENV`, `APP_URL`, `FRONTEND_ORIGINS`, `JWT_SECRET` (or key paths), `JWT_ISSUER`, `JWT_AUDIENCE`, `ACCESS_TOKEN_TTL`, `REFRESH_TOKEN_TTL`, `COOKIE_SECURE`, `COOKIE_SAMESITE`.
+- [x] Ask permission before creating/editing configuration files and updating `api/koneksi-example.php`.
+- [x] Ensure secrets remain outside source control and gitignored.
 
 ### 2.2 JWT Library & Token Service
 - [ ] Ask permission before adding a maintained JWT library compatible with PHP 8.2/8.3 (e.g., Firebase PHP-JWT via Composer or vendored dependency).

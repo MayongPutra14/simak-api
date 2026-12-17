@@ -3,4 +3,5 @@ uploads/*
 logs/*
 api/koneksi.php
 .env
+/vendor/
 scripts
