@@ -156,6 +156,22 @@ CREATE TABLE `landing_sections` (
 -- --------------------------------------------------------
 
 --
+-- Table structure for table `login_rate_limits`
+--
+
+CREATE TABLE `login_rate_limits` (
+  `scope` enum('account','ip') NOT NULL,
+  `identifier_hash` char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `failed_count` int(11) NOT NULL DEFAULT 0,
+  `block_count` int(11) NOT NULL DEFAULT 0,
+  `window_started_at` datetime NOT NULL,
+  `blocked_until` datetime DEFAULT NULL,
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- --------------------------------------------------------
+
+--
 -- Table structure for table `organization_transactions`
 --
 
@@ -345,6 +361,13 @@ ALTER TABLE `keberangkatan`
 ALTER TABLE `landing_sections`
   ADD PRIMARY KEY (`id`),
   ADD UNIQUE KEY `uk_landing_section_key` (`section_key`);
+
+--
+-- Indexes for table `login_rate_limits`
+--
+ALTER TABLE `login_rate_limits`
+  ADD PRIMARY KEY (`scope`,`identifier_hash`),
+  ADD KEY `idx_blocked_until` (`blocked_until`);
 
 --
 -- Indexes for table `users`

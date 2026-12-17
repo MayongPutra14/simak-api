@@ -284,3 +284,40 @@ CREATE TABLE `refresh_token_history` (
   KEY `idx_session_id` (`session_id`),
   UNIQUE KEY `uq_session_token` (`session_id`,`token_hash`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- ========================================================
+-- SIMAK — Security Update: Login Rate Limit schema
+-- Date: 2026-12-17
+--
+-- Additive migration only:
+--   * Creates 1 new table: login_rate_limits.
+--   * Does NOT alter, drop, or recreate any existing table or data.
+--
+-- Reference: docs/security-update/prd-security-update.md §10.2
+--            docs/security-update/tasks.md Phase 3.6 (approved 2026-12-17)
+--
+-- Rollback:
+--   DROP TABLE IF EXISTS `login_rate_limits`;
+--
+-- Type notes:
+--   * scope + identifier_hash form the primary key; no user FK because
+--     unknown accounts must be rate limited too.
+--   * identifier_hash stores SHA-256 of normalized nomor_porsi or client IP;
+--     raw credentials/IPs are never stored.
+-- ========================================================
+
+-- --------------------------------------------------------
+-- Table structure for table `login_rate_limits`
+-- --------------------------------------------------------
+
+CREATE TABLE `login_rate_limits` (
+  `scope` enum('account','ip') NOT NULL,
+  `identifier_hash` char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `failed_count` int(11) NOT NULL DEFAULT 0,
+  `block_count` int(11) NOT NULL DEFAULT 0,
+  `window_started_at` datetime NOT NULL,
+  `blocked_until` datetime DEFAULT NULL,
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  PRIMARY KEY (`scope`,`identifier_hash`),
+  KEY `idx_blocked_until` (`blocked_until`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;

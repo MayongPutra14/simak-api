@@ -326,3 +326,67 @@ DROP TABLE IF EXISTS `user_sessions`;
   - logout without cookies → 200 + refresh cookie cleared; garbage token → 200 + cleared; expired-access + valid refresh → 200 and session revoked; legacy-only cookie → cleared/destroyed without touching token session;
   - `GET` logout → 405 with `Allow: POST`; `OPTIONS` → 200.
 - Test script kept in the external temp directory; nothing added to the project.
+
+---
+
+## 2026-12-17 — Phase 3.5 (CSRF) & Phase 3.6 (Login Rate Limiting) (Completed — Phase 3 Gate Reached)
+
+**Status:** Completed; Phase 3 finished. Awaiting approval before Phase 4.
+**Database changes:** new table `login_rate_limits` (no existing tables altered).
+
+### Files created / modified
+
+- `database/migrations.sql` (modified): appended 2026-12-17 migration for `login_rate_limits`.
+- `database/schema.sql` (modified): added `login_rate_limits` table structure + indexes.
+- `src/Auth/CsrfService.php` (new): signed double-submit CSRF tokens — `issue()` returns `<32-hex nonce>.<HMAC-SHA256('csrf:'.nonce, JWT_SECRET)>` and sets `simak_csrf` cookie (non-HttpOnly by design, `Secure`/`SameSite`/`Path` from config, session cookie); `verify()` requires `X-CSRF-Token` header matching the cookie via `hash_equals`, valid HMAC, and `Origin`/`Referer` matching `FRONTEND_ORIGINS` (all present candidates must match; missing both rejected); `clearCookie()`.
+- `src/Auth/RateLimitService.php` (new): DB-backed account + IP throttling with UTC timestamps, hashed identifiers, transactional `FOR UPDATE` upsert.
+- `api/login.php` (modified): issues CSRF token (`data.csrfToken` + `simak_csrf` cookie) on success; enforces rate limiting before credential check; records failures for unknown account and wrong password; resets account row on success.
+- `api/refresh.php` (modified): validates CSRF before touching the refresh token (rejected requests never rotate/revoke); success response adds `data.csrfToken` and re-issues `simak_csrf`; failure clears both `simak_refresh` and `simak_csrf`.
+- `api/logout.php` (modified): validates CSRF before revoking/destroying anything; CSRF failure → `401` generic `Permintaan tidak valid` with no cookie cleared and no revocation; success clears `simak_refresh`, `simak_csrf`, and legacy `PHPSESSID` session.
+- `api/login.php`, `refresh.php`, `logout.php`: `Access-Control-Allow-Headers` on refresh/logout now includes `X-CSRF-Token`.
+
+### Database change (applied to local `simak_db`)
+
+```sql
+CREATE TABLE `login_rate_limits` (
+  `scope` enum('account','ip') NOT NULL,
+  `identifier_hash` char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `failed_count` int(11) NOT NULL DEFAULT 0,
+  `block_count` int(11) NOT NULL DEFAULT 0,
+  `window_started_at` datetime NOT NULL,
+  `blocked_until` datetime DEFAULT NULL,
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  PRIMARY KEY (`scope`,`identifier_hash`),
+  KEY `idx_blocked_until` (`blocked_until`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+```
+
+Rollback: `DROP TABLE IF EXISTS `login_rate_limits`;`. No user FK (unknown accounts must be throttled too); identifiers stored only as `SHA-256('account:' . lowercase(trim(nomor_porsi)))` / `SHA-256('ip:' . REMOTE_ADDR)`.
+
+### CSRF behavior
+
+- Mechanism: signed double-submit cookie (PRD §3.5 allowed alternative to a server-stored synchronizer token); token is not stored in DB and is not directly tied to a session row, but requires the readable `simak_csrf` cookie plus the matching `X-CSRF-Token` header and a trusted origin. Frontend must keep the token from login/refresh responses in memory and send it on refresh/logout.
+- Same-site: `COOKIE_SAMESITE=Lax`; cross-site: `COOKIE_SAMESITE=None` + `COOKIE_SECURE=true` (enforced by config validation); custom header + CORS allowlist (`FRONTEND_ORIGINS`) work in both.
+- `simak_csrf` cookie: Path `COOKIE_PATH` (`/simak_api/api` local), `HttpOnly=false` (must be readable), `SameSite`/`Secure` from config, no `Expires`/`Max-Age`.
+- Rotation: new CSRF token issued on every login and successful refresh; cleared on refresh failure and logout.
+
+### Rate limiting behavior
+
+- Limits: 5 failed attempts per account or 15 per IP within a 15-minute window.
+- Blocking: temporary block starts at 30s per scope, doubles per consecutive block, capped at 900s (15 min) via `min()`; never permanent. `block_count` decays after 24h without activity. Window/counter reset after 900s.
+- Response when blocked: HTTP `429` with `Retry-After` header and generic body `{"status":"failed","status_code":"Too Many Requests","message":"Terlalu banyak percobaan login. Silakan coba lagi nanti."}` — same for existing/unknown accounts, and checked before password verification. Unblocked failures keep the existing generic `400` body.
+- Multi-instance: state lives in MySQL (`login_rate_limits`), no per-process state.
+- Logging: `error_log` records `[login] failed authentication attempt`, `[refresh] csrf rejected`, `[logout] csrf rejected`, and limiter storage errors; no credentials, tokens, IPs, or account numbers.
+
+### Phase 3 results summary
+
+- 3.1 login, 3.2 refresh, 3.3 logout, 3.4 check-auth, 3.5 CSRF, 3.6 rate limiting all implemented and smoke-tested against local Apache/MySQL.
+- No legacy `api/auth.php` behavior removed; legacy PHP session still issued by login and destroyed by logout.
+
+### Tests / verification
+
+- `php -l` passed on `src/Auth/CsrfService.php`, `src/Auth/RateLimitService.php`, `api/login.php`, `api/refresh.php`, `api/logout.php`; `composer dump-autoload` (73 classes).
+- `database/schema.sql` imported cleanly into throwaway DB `simak_schema_check_tmp` (15 tables, `login_rate_limits` structure/indexes verified), then dropped.
+- Combined HTTP suite (35/35 checks passed): login returns `csrfToken` + readable `simak_csrf` cookie; refresh rejects missing/wrong/mismatched token, untrusted/missing origin with `401` + clears both cookies and does not rotate/revoke session; valid refresh rotates and returns new `csrfToken`; Referer-only trusted origin accepted; logout rejects bad CSRF with `401` and no revocation/clear; valid logout clears both cookies and revokes session; login failure counter reset on success; 5 account failures → `429` even with correct password; unknown account throttled identically; escalation 30s → 60s → cap 900s; block expiry allows login; IP throttle after 15 failures across accounts; only 64-hex hashes stored, no raw account/IP/password values.
+- Regression: Phase 3.1 login suite re-run after changes (34/34 passed).
+- Post-test state clean: `users=180`, `user_sessions=0`, `refresh_token_history=0`, `login_rate_limits=0`; test script kept in external temp directory.

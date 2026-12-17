@@ -1,5 +1,7 @@
 <?php
 use Simak\Auth\AuthCookie;
+use Simak\Auth\CsrfService;
+use Simak\Auth\RateLimitService;
 use Simak\Auth\SessionService;
 use Simak\Auth\TokenService;
 
@@ -51,6 +53,37 @@ if ($nomor_porsi === '' || $password === '' || strlen($nomor_porsi) > 50 || strl
   loginFailed();
 }
 
+$clientIp = (string) ($_SERVER['REMOTE_ADDR'] ?? '');
+$limiter = new RateLimitService($conn);
+
+try {
+  $retryAfter = $limiter->retryAfterSeconds($nomor_porsi, $clientIp);
+} catch (Throwable $e) {
+  error_log('[login] rate limit check failed: ' . $e->getMessage());
+  $retryAfter = null;
+}
+
+if ($retryAfter !== null) {
+  header('Retry-After: ' . $retryAfter);
+  http_response_code(429);
+  echo json_encode([
+    "status" => "failed",
+    "status_code" => "Too Many Requests",
+    "message" => "Terlalu banyak percobaan login. Silakan coba lagi nanti."
+  ]);
+  exit();
+}
+
+function recordLoginFailure(RateLimitService $limiter, string $nomorPorsi, string $ip): void
+{
+  try {
+    $limiter->recordFailure($nomorPorsi, $ip);
+  } catch (Throwable $e) {
+    error_log('[login] rate limit update failed: ' . $e->getMessage());
+  }
+  error_log('[login] failed authentication attempt');
+}
+
 $stmt = $conn->prepare("SELECT id, nama_lengkap, nomor_porsi, role, password, zona, gambar, is_completed FROM users WHERE nomor_porsi = ?");
 $stmt->execute([$nomor_porsi]);
 $user = $stmt->fetch(PDO::FETCH_ASSOC);
@@ -58,10 +91,12 @@ $user = $stmt->fetch(PDO::FETCH_ASSOC);
 if (!$user) {
   // Verify against a fixed bcrypt hash so unknown accounts cost the same time.
   password_verify($password, '$2y$10$8KgX75rsLwpQOpAWnRTYPuk3Z2UW8eexz4UWdzBoi0jmIKkzq4aWO');
+  recordLoginFailure($limiter, $nomor_porsi, $clientIp);
   loginFailed();
 }
 
 if (!password_verify($password, $user['password'])) {
+  recordLoginFailure($limiter, $nomor_porsi, $clientIp);
   loginFailed();
 }
 
@@ -106,6 +141,16 @@ $_SESSION['user_id'] = (int) $user['id'];
 $_SESSION['role'] = $user['role'];
 $_SESSION['zona'] = $user['zona'];
 
+try {
+  $limiter->resetAccount($nomor_porsi);
+} catch (Throwable $e) {
+  error_log('[login] rate limit reset failed: ' . $e->getMessage());
+}
+
+// CSRF token for cookie-authenticated refresh/logout calls.
+$csrf = new CsrfService();
+$csrfToken = $csrf->issue();
+
 $profile = [
   "id" => (int) $user['id'],
   "fullName" => $user['nama_lengkap'],
@@ -121,6 +166,7 @@ echo json_encode([
   "message" => "Login berhasil",
   "data" => array_merge([
     "accessToken" => $accessToken,
+    "csrfToken" => $csrfToken,
     "user" => $profile,
   ], $profile), // Flat fields kept temporarily for the current frontend.
 ]);

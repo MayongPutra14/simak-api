@@ -103,16 +103,16 @@ Frontend stack (planned at the bottom): React.js + Vite + Axios.
 - [x] Document exact endpoint, payload, response, and test results.
 
 ### 3.5 CSRF Protection
-- [ ] Implement unpredictable CSRF tokens bound to the session for cookie-authenticated operations (refresh, logout, and any other cookie-authenticated state-changing endpoints).
-- [ ] Validate CSRF tokens and request origins; reject missing/invalid tokens.
-- [ ] Ensure the mechanism works for both same-site and cross-site deployment scenarios.
-- [ ] Document CSRF token issuance/validation, cookie behavior, and test results.
+- [x] Implement unpredictable CSRF tokens bound to the session for cookie-authenticated operations (refresh, logout, and any other cookie-authenticated state-changing endpoints).
+- [x] Validate CSRF tokens and request origins; reject missing/invalid tokens.
+- [x] Ensure the mechanism works for both same-site and cross-site deployment scenarios.
+- [x] Document CSRF token issuance/validation, cookie behavior, and test results.
 
 ### 3.6 Login Rate Limiting
-- [ ] Implement brute-force protection based on account and IP with progressive delay or temporary throttling and no permanent lockout.
-- [ ] Ensure rate limiting works across multiple application instances if deployment requires it.
-- [ ] Log security events without recording credentials, tokens, or sensitive values.
-- [ ] Log Phase 3 results and pause for approval before starting Phase 4.
+- [x] Implement brute-force protection based on account and IP with progressive delay or temporary throttling and no permanent lockout.
+- [x] Ensure rate limiting works across multiple application instances if deployment requires it.
+- [x] Log security events without recording credentials, tokens, or sensitive values.
+- [x] Log Phase 3 results and pause for approval before starting Phase 4.
 
 ---
 
