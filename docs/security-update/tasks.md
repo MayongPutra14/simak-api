@@ -66,12 +66,12 @@ Frontend stack (planned at the bottom): React.js + Vite + Axios.
 - [x] After approval, append exact SQL to `database/migrations.sql`, update `database/schema.sql`, and document rollback considerations in the implementation log.
 
 ### 2.4 Session Validation & Rotation
-- [ ] Implement session lookup/validation: active status, absolute 4-hour expiry, revoked status, existing user check, and current role/zone retrieval from `users`.
-- [ ] Implement Refresh Token rotation using a database transaction with row locking/conditional updates.
-- [ ] Implement reuse detection: record previous tokens in history, revoke the affected session on replay, and reject the request.
-- [ ] Handle concurrent refresh requests safely without incorrectly revoking a valid session.
-- [ ] Log Phase 2 results in `docs/security-update/implementation-log.md`.
-- [ ] Pause for approval before starting Phase 3.
+- [x] Implement session lookup/validation: active status, absolute 4-hour expiry, revoked status, existing user check, and current role/zone retrieval from `users`.
+- [x] Implement Refresh Token rotation using a database transaction with row locking/conditional updates.
+- [x] Implement reuse detection: record previous tokens in history, revoke the affected session on replay, and reject the request.
+- [x] Handle concurrent refresh requests safely without incorrectly revoking a valid session.
+- [x] Log Phase 2 results in `docs/security-update/implementation-log.md`.
+- [x] Pause for approval before starting Phase 3.
 
 ---
 

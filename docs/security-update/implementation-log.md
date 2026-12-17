@@ -152,3 +152,34 @@ DROP TABLE IF EXISTS `user_sessions`;
 - Verification queries confirmed: correct columns/types/defaults/nullability/auto_increment; `ascii`/`ascii_bin` on both hash columns; all indexes present; FK `fk_user_sessions_user` → `users(id)` with `ON DELETE CASCADE`.
 - Existing 12 tables unchanged; `users` row count still 180.
 - `database/schema.sql` imported cleanly into a throwaway database (`simak_schema_check_tmp`, 14 tables, `user_sessions` FK present), then dropped.
+
+---
+
+## 2026-12-17 — Phase 2.4: Session Validation & Rotation (Completed — Phase 2 Gate Reached)
+
+**Status:** Completed; Phase 2 finished. Awaiting approval before Phase 3.1.
+**Database changes:** None (tables from 2.3 used; test rows removed). Endpoints, `login.php`, `auth.php`, middleware untouched.
+
+### Files created
+
+- `src/Auth/SessionException.php` (new): typed `RuntimeException` with reason constants `invalid`, `expired`, `revoked`, `reused` and `getReason()`.
+- `src/Auth/SessionService.php` (new): constructor injects `PDO` + `TokenService`; reads `jwt.refresh_ttl`. All timestamps use UTC (`UTC_TIMESTAMP()` / `gmdate`).
+  - `createSession(int $userId, ?string $userAgent = null): array` — 32-hex `session_id` (`random_bytes(16)`), opaque refresh token from `TokenService`, stores only SHA-256 hash, `expires_at = now UTC + REFRESH_TOKEN_TTL` (absolute, no sliding), truncates `user_agent` to 500; returns `sessionId`, `refreshToken`, `expiresAt`.
+  - `validateSession(string $sessionId): array` — joins `users` to confirm user exists; rejects missing/revoked/expired sessions with typed reasons; returns `sessionId`, `userId`, `role`, `zona`, `expiresAt`, `lastUsedAt`, `userAgent`.
+  - `rotateRefreshToken(string $rawToken): array` — single transaction; `SELECT ... FOR UPDATE` on `user_sessions` by current hash; on active match inserts old hash into `refresh_token_history` (`used_at = UTC_TIMESTAMP()`), updates session hash + `last_used_at`, keeps original `expires_at`; returns new raw token, `sessionId`, `userId`, `role`, `zona`, `expiresAt`, `userAgent`. If hash is not current but found in `refresh_token_history`: inside 5-second grace window (`GRACE_WINDOW_SECONDS`) rejects with reason `reused` without revoking (duplicate/concurrent refresh); outside grace locks the session row, sets `revoked_at`, commits, and throws `reused`.
+  - `revokeSession(string $sessionId): bool` — sets `revoked_at = UTC_TIMESTAMP()` only when currently null; returns true when newly revoked.
+
+### Tests / verification
+
+- `php -l` passed on both files; `composer dump-autoload` succeeded (70 classes).
+- CLI test script (40/40 checks passed) using a disposable test user, cleaned up afterwards:
+  - createSession: 32-hex session id, 64-hex refresh token, `expiresAt` ~ UTC+14400s, DB stores SHA-256 hash only (raw token absent), user agent/created_at stored, `last_used_at` null.
+  - validateSession: returns userId/role/zona/session metadata; unknown/empty session → `invalid`.
+  - Rotation: new different token, absolute expiry unchanged (no sliding), DB hash updated, `last_used_at` set, old hash recorded in history, new raw token not in history.
+  - Grace window: immediate replay of old token → `reused`, session NOT revoked and still valid.
+  - Replay outside grace (history backdated 10s): `reused` and session revoked; validation → `revoked`; rotating with current token → `revoked` with hash unchanged.
+  - revokeSession: true first, false on repeat/unknown; validate after → `revoked`.
+  - Expiry: backdated `expires_at` → validate and rotate both `expired`, session not revoked and hash unchanged.
+  - Invalid/empty refresh token → `invalid`; invalid create user id → `invalid`.
+  - User deletion cascade: session gone → validate/rotate `invalid`.
+- Post-test DB state verified clean: `users=180`, `user_sessions=0`, `refresh_token_history=0`.
