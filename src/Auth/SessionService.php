@@ -185,6 +185,26 @@ final class SessionService
     }
 
     /**
+     * Revoke the session that currently owns a raw refresh token.
+     */
+    public function revokeByRefreshToken(string $rawToken): bool
+    {
+        $rawToken = trim($rawToken);
+        if ($rawToken === '') {
+            return false;
+        }
+
+        $stmt = $this->pdo->prepare(
+            'UPDATE user_sessions
+             SET revoked_at = UTC_TIMESTAMP()
+             WHERE refresh_token_hash = :refresh_token_hash AND revoked_at IS NULL'
+        );
+        $stmt->execute(['refresh_token_hash' => $this->tokens->hashRefreshToken($rawToken)]);
+
+        return $stmt->rowCount() > 0;
+    }
+
+    /**
      * Lock an active session by current token hash.
      */
     private function lockSessionByHash(string $tokenHash): ?array

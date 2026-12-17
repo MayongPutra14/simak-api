@@ -286,3 +286,43 @@ DROP TABLE IF EXISTS `user_sessions`;
   - `GET`/`PUT` → 405 with `Allow: POST` and no cookie change; `OPTIONS` → 200 preflight;
   - consecutive rotations with the latest token succeed with the same `sid`.
 - Test script kept in the external temp directory; nothing added to the project.
+
+---
+
+## 2026-12-17 — Phase 3.3: Logout (`POST /api/logout.php`) & Check Authentication (`GET /api/check-auth.php`) (Completed)
+
+**Status:** Completed; awaiting approval before Phase 3.5.
+**Database changes:** None.
+
+### Files created / modified
+
+- `src/Auth/SessionService.php` (modified): added `revokeByRefreshToken(string $rawToken): bool` — hashes the raw token and sets `revoked_at = UTC_TIMESTAMP()` on the matching active session; returns true when newly revoked.
+- `api/logout.php` (new): POST only (`OPTIONS` 200 preflight, other methods 405 + `Allow: POST, OPTIONS`); revokes session by `simak_refresh` cookie hash, clears `simak_refresh` via `AuthCookie::clearRefreshToken()`, destroys the legacy PHP session (and clears `PHPSESSID`) when that cookie is present; always returns HTTP 200 `{"status":"success","message":"Logout berhasil"}` (idempotent; DB errors logged via `error_log`, cookie still cleared).
+- `api/check-auth.php` (new): GET only (`OPTIONS` 200, other methods 405 + `Allow: GET, OPTIONS`); reads `Authorization: Bearer <token>` (`HTTP_AUTHORIZATION` / `REDIRECT_HTTP_AUTHORIZATION` / `getallheaders()` fallback), validates JWT via `TokenService::validateAccessToken()`, validates active session via `SessionService::validateSession(sid)`, requires session `userId === sub`, then loads fresh profile/role/zone from `users`.
+- Filename follows `tasks.md` / PRD 6.4 (`check-auth.php`, hyphenated).
+
+### Endpoint behavior — `POST /api/logout.php`
+
+- **Payload:** none; the session is identified solely from the `simak_refresh` cookie.
+- **Success response (HTTP 200):** `{"status":"success","message":"Logout berhasil"}` — returned with or without cookies, and even when the Access Token is expired/absent (logout never validates the JWT).
+- **Cookie behavior:** clears `simak_refresh` (empty/deleted value, past `expires`, `HttpOnly`, `Path=/simak_api/api`); when `PHPSESSID` is sent, clears it (`Path=/`) and destroys the PHP session.
+- **CSRF behavior:** pending Phase 3.5, same as refresh/login.
+
+### Endpoint behavior — `GET /api/check-auth.php`
+
+- **Input:** `Authorization: Bearer <jwt>` only; query/body ignored.
+- **Success response (HTTP 200):** `{"status":"success","authenticated":true,"data":{"id":..,"fullName":..,"portionNumber":..,"role":..,"zone":..,"photoUrl":..,"isCompleted":..}}` — profile and role/zone always read fresh from MySQL (role/zone are not trusted from frontend or token).
+- **Failure response (HTTP 401):** missing/malformed header, invalid/expired/tampered JWT, wrong `iss`/`aud`, unknown/expired/revoked session, subject/session mismatch, or missing user → identical generic body `{"status":"failed","authenticated":false,"status_code":"Unauthorized","message":"Sesi tidak valid atau telah berakhir. Silakan login kembali."}`. Cookie is not cleared (no side effects).
+- **Unexpected failure (HTTP 500):** generic `Gagal memeriksa sesi`, logged via `error_log` (no token values).
+
+### Tests / verification
+
+- `php -l` passed on `src/Auth/SessionService.php`, `api/logout.php`, `api/check-auth.php`.
+- HTTP suite against local Apache/MySQL with a disposable user (33/33 checks passed; cleanup left `users=180`, `user_sessions=0`, `refresh_token_history=0`):
+  - check-auth valid Bearer → 200 with PRD shape; profile/zone/is_completed changed in DB are reflected immediately (fresh DB read); no password/hash/token/sid/cookie in response;
+  - 401 generic for: no header, Basic scheme, garbage token, tampered signature, expired JWT, wrong issuer, wrong audience, unknown session, subject mismatch, revoked session, expired session; no `Set-Cookie`;
+  - `POST` → 405 with `Allow: GET`; `OPTIONS` → 200;
+  - logout with refresh + PHPSESSID → 200, both cookies cleared, DB session revoked, subsequent check-auth/refresh rejected, legacy session destroyed;
+  - logout without cookies → 200 + refresh cookie cleared; garbage token → 200 + cleared; expired-access + valid refresh → 200 and session revoked; legacy-only cookie → cleared/destroyed without touching token session;
+  - `GET` logout → 405 with `Allow: POST`; `OPTIONS` → 200.
+- Test script kept in the external temp directory; nothing added to the project.

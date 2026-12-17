@@ -93,14 +93,14 @@ Frontend stack (planned at the bottom): React.js + Vite + Axios.
 - [x] Document exact endpoint, payload, cookie behavior, CSRF behavior, and test results.
 
 ### 3.3 Logout (`POST /api/logout.php`)
-- [ ] Identify and revoke the current session in MySQL, invalidate the Refresh Token, clear the cookie, and return success.
-- [ ] Ensure logout works with an expired Access Token when the Refresh Token and CSRF validation are valid.
-- [ ] Document exact endpoint, payload, cookie behavior, and test results.
+- [x] Identify and revoke the current session in MySQL, invalidate the Refresh Token, clear the cookie, and return success.
+- [x] Ensure logout works with an expired Access Token when the Refresh Token and CSRF validation are valid.
+- [x] Document exact endpoint, payload, cookie behavior, and test results.
 
 ### 3.4 Check Authentication (`GET /api/check-auth.php`)
-- [ ] Validate the Bearer Access Token and active session, then retrieve fresh user, role, and zone from the database.
-- [ ] Return the PRD authentication status response; never treat frontend profile data as proof of authentication.
-- [ ] Document exact endpoint, payload, response, and test results.
+- [x] Validate the Bearer Access Token and active session, then retrieve fresh user, role, and zone from the database.
+- [x] Return the PRD authentication status response; never treat frontend profile data as proof of authentication.
+- [x] Document exact endpoint, payload, response, and test results.
 
 ### 3.5 CSRF Protection
 - [ ] Implement unpredictable CSRF tokens bound to the session for cookie-authenticated operations (refresh, logout, and any other cookie-authenticated state-changing endpoints).
