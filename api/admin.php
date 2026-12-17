@@ -38,7 +38,8 @@ $auth->requireRole('admin', 'Endpoint ini hanya dapat diakses oleh admin.');
 
 // READ REQUEST PAYLOAD (JSON & FORM-DATA)
 $json = file_get_contents('php://input');
-$requestData = json_decode($json, true) ?? [];
+$decoded = json_decode($json, true);
+$requestData = is_array($decoded) ? $decoded : [];
 
 if (empty($requestData)) {
   $requestData = $_POST;

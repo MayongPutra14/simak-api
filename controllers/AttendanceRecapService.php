@@ -333,7 +333,7 @@ class AttendanceRecapService
                 FROM events e
                 WHERE $pageWhere
                 ORDER BY e.waktu_event DESC, e.id DESC
-                LIMIT $perPage OFFSET $offset";
+                LIMIT " . (int) $perPage . " OFFSET " . (int) $offset;
 
     $pageStmt = $this->conn->prepare($pageSql);
     $pageStmt->execute($pageParams);
@@ -594,7 +594,7 @@ class AttendanceRecapService
                     TIME_FORMAT(a.waktu_absen, '%H:%i') AS check_in_time
                   $fromSql
                   ORDER BY u.nama_lengkap ASC, u.id ASC
-                  LIMIT $perPage OFFSET $offset";
+                  LIMIT " . (int) $perPage . " OFFSET " . (int) $offset;
 
       $pageStmt = $this->conn->prepare($pageSql);
       $pageStmt->execute($params);
@@ -765,7 +765,7 @@ class AttendanceRecapService
                   $fromSql
                   WHERE $whereSql
                   ORDER BY e.waktu_event DESC, e.id DESC
-                  LIMIT $perPage OFFSET $offset";
+                  LIMIT " . (int) $perPage . " OFFSET " . (int) $offset;
 
       $pageStmt = $this->conn->prepare($pageSql);
       $pageStmt->execute($params);

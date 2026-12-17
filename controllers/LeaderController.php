@@ -1113,16 +1113,18 @@ class LeaderController
     if (isset($files['material']) && $files['material']['error'] === UPLOAD_ERR_OK) {
       $file = $files['material'];
 
-      $allowedExtensions = ['pdf', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx'];
-      $fileExtension = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
+      [$fileExtension, $uploadError] = \Simak\Http\UploadValidator::checkMaterial($file);
 
-      if (!in_array($fileExtension, $allowedExtensions, true)) {
+      if ($uploadError === 'extension') {
         return $this->response(400, "failed", "Format file tidak didukung. Harap unggah PDF, Word, Excel, atau PPT.");
       }
 
-      // maximum file size limit (10MB)
-      if ($file['size'] > 10 * 1024 * 1024) {
+      if ($uploadError === 'size') {
         return $this->response(400, "failed", "Ukuran file materi melebihi batas maksimum (10MB).");
+      }
+
+      if ($uploadError !== null) {
+        return $this->response(400, "failed", "Isi file materi tidak valid.");
       }
 
       // ensure upload directory exists
@@ -1467,17 +1469,19 @@ class LeaderController
       // 4. HANDLE UPLOAD NEW MATERIAL FILE
       if (isset($files['material']) && $files['material']['error'] === UPLOAD_ERR_OK) {
         $file = $files['material'];
-        $fileExtension = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
 
-        // validate file extension
-        $allowedExtensions = ['pdf', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx'];
-        if (!in_array($fileExtension, $allowedExtensions, true)) {
+        [$fileExtension, $uploadError] = \Simak\Http\UploadValidator::checkMaterial($file);
+
+        if ($uploadError === 'extension') {
           return $this->response(400, "failed", "Format file tidak didukung.");
         }
 
-        // maximum file size limit (10MB)
-        if ($file['size'] > 10 * 1024 * 1024) {
+        if ($uploadError === 'size') {
           return $this->response(400, "failed", "Ukuran file materi melebihi batas maksimum (10MB).");
+        }
+
+        if ($uploadError !== null) {
+          return $this->response(400, "failed", "Isi file materi tidak valid.");
         }
 
         // sanitize raw file name

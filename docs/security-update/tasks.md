@@ -148,14 +148,14 @@ Frontend stack (planned at the bottom): React.js + Vite + Axios.
 - [x] Enforce HTTPS for authentication endpoints in production.
 
 ### 5.2 SQL Injection & Input Validation
-- [ ] Audit all controllers for string-concatenated SQL and replace with PDO prepared statements where found.
-- [ ] Validate dynamic column names and sort directions against explicit allowlists.
-- [ ] Validate request inputs and types consistently without changing business rules.
+- [x] Audit all controllers for string-concatenated SQL and replace with PDO prepared statements where found.
+- [x] Validate dynamic column names and sort directions against explicit allowlists.
+- [x] Validate request inputs and types consistently without changing business rules.
 
 ### 5.3 XSS & File Upload Review
-- [ ] Audit backend output and rich-text/HTML handling; sanitize or escape as appropriate for context.
-- [ ] Audit file upload validation (type, extension, content, stored path) for events/materials and profile images.
-- [ ] Document frontend-rendering XSS risks for the later frontend phase.
+- [x] Audit backend output and rich-text/HTML handling; sanitize or escape as appropriate for context.
+- [x] Audit file upload validation (type, extension, content, stored path) for events/materials and profile images.
+- [x] Document frontend-rendering XSS risks for the later frontend phase.
 
 ### 5.4 Error Handling & Logging
 - [ ] Ensure production errors do not leak stack traces, paths, SQL, credentials, or configuration; keep local debugging controllable.

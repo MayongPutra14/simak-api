@@ -32,7 +32,8 @@ $jamaahFinanceController = new JamaahFinanceController($conn);
 
 // Pembacaan payload JSON & Form-Data
 $json = file_get_contents('php://input');
-$requestData = json_decode($json, true) ?? [];
+$decoded = json_decode($json, true);
+$requestData = is_array($decoded) ? $decoded : [];
 
 if (empty($requestData)) {
   $requestData = $_POST;

@@ -1,5 +1,6 @@
 prompts
 uploads/*
+!uploads/.htaccess
 logs/*
 api/koneksi.php
 .env

@@ -1072,16 +1072,18 @@ class AdminController
     if (isset($files['material']) && $files['material']['error'] === UPLOAD_ERR_OK) {
       $file = $files['material'];
 
-      $allowedExtensions = ['pdf', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx'];
-      $fileExtension = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
+      [$fileExtension, $uploadError] = \Simak\Http\UploadValidator::checkMaterial($file);
 
-      if (!in_array($fileExtension, $allowedExtensions, true)) {
+      if ($uploadError === 'extension') {
         return $this->response(400, "failed", "Format file tidak didukung. Harap unggah PDF, Word, Excel, atau PPT.");
       }
 
-      // maximum file size limit (10MB)
-      if ($file['size'] > 10 * 1024 * 1024) {
+      if ($uploadError === 'size') {
         return $this->response(400, "failed", "Ukuran file materi melebihi batas maksimum (10MB).");
+      }
+
+      if ($uploadError !== null) {
+        return $this->response(400, "failed", "Isi file materi tidak valid.");
       }
 
       // ensure upload directory exists
@@ -1314,23 +1316,53 @@ class AdminController
   {
     try {
       // 1. VALIDATE EVENT ID
-      $eventId = $data['event_id'] ?? null;
-      if (!$eventId) {
+      $eventId = isset($data['event_id']) && is_numeric($data['event_id']) ? (int) $data['event_id'] : 0;
+      if ($eventId === 0) {
         return $this->response(400, "failed", "Parameter event_id wajib diisi.");
       }
 
       // 2. MAP & SANITIZE PAYLOAD DATA
-      $namaEvent = $data['eventName'] ?? '';
-      $deskripsiEvent = $data['description'] ?? '';
-      $tempat = $data['location'] ?? '';
-      $pembicara = $data['speaker'] ?? '';
-      $jenisEvent = $data['category'] ?? 'jamaah';
-      $zonaTarget = $data['zone'] ?? null;
-      $waktuEvent = !empty($data['timeStart']) ? $data['timeStart'] : null;
-      $waktuSelesai = !empty($data['timeEnd']) ? $data['timeEnd'] : null;
-      $status = $data['status'] ?? null;
-      $latitude = !empty($data['latitude']) ? $data['latitude'] : null;
-      $longitude = !empty($data['longitude']) ? $data['longitude'] : null;
+      $namaEvent = trim((string) ($data['eventName'] ?? ''));
+      $deskripsiEvent = trim((string) ($data['description'] ?? ''));
+      $tempat = trim((string) ($data['location'] ?? ''));
+      $pembicara = trim((string) ($data['speaker'] ?? ''));
+
+      // validate event category enum ('leader', 'jamaah')
+      $categoryInput = strtolower(trim((string) ($data['category'] ?? '')));
+      if ($categoryInput !== '' && !in_array($categoryInput, ['leader', 'jamaah'], true)) {
+        return $this->response(400, "failed", "Kategori event tidak valid.");
+      }
+      $jenisEvent = $categoryInput !== '' ? $categoryInput : 'jamaah';
+
+      // validate target zone enum
+      $allowedZona = ['A', 'B', 'C', 'D', 'E', 'F', 'umum'];
+      $zoneInput = strtoupper(trim((string) ($data['zone'] ?? '')));
+      if ($zoneInput !== '' && !in_array($zoneInput, $allowedZona, true)) {
+        return $this->response(400, "failed", "Zona target tidak valid.");
+      }
+      $zonaTarget = $zoneInput !== '' ? $zoneInput : null;
+
+      // validate event status enum ('mendatang', 'live', 'selesai')
+      $statusInput = trim((string) ($data['status'] ?? ''));
+      if ($statusInput !== '' && !in_array($statusInput, ['mendatang', 'live', 'selesai'], true)) {
+        return $this->response(400, "failed", "Status event tidak valid.");
+      }
+      $status = $statusInput !== '' ? $statusInput : null;
+
+      // format start time & end time
+      $waktuEvent = !empty($data['timeStart']) ? trim((string) $data['timeStart']) : null;
+      $waktuSelesai = !empty($data['timeEnd']) ? trim((string) $data['timeEnd']) : null;
+
+      if ($waktuEvent !== null && strtotime($waktuEvent) === false) {
+        return $this->response(400, "failed", "Format tanggal dan waktu mulai event tidak valid.");
+      }
+
+      if ($waktuSelesai !== null && strtotime($waktuSelesai) === false) {
+        return $this->response(400, "failed", "Format tanggal dan waktu selesai event tidak valid.");
+      }
+
+      $latitude = isset($data['latitude']) && $data['latitude'] !== '' ? (float) $data['latitude'] : null;
+      $longitude = isset($data['longitude']) && $data['longitude'] !== '' ? (float) $data['longitude'] : null;
       $radius = isset($data['radius']) ? (int) $data['radius'] : 100;
 
       // 3. FETCH EXISTING EVENT DATA TO CHECK FOR OLD FILE
@@ -1348,12 +1380,19 @@ class AdminController
       if (isset($files['material']) && $files['material']['error'] === UPLOAD_ERR_OK) {
         $fileTmpPath = $files['material']['tmp_name'];
         $fileName = $files['material']['name'];
-        $fileExtension = strtolower(pathinfo($fileName, PATHINFO_EXTENSION));
 
-        // validate file extension
-        $allowedExtensions = ['pdf', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx'];
-        if (!in_array($fileExtension, $allowedExtensions, true)) {
+        [$fileExtension, $uploadError] = \Simak\Http\UploadValidator::checkMaterial($files['material']);
+
+        if ($uploadError === 'extension') {
           return $this->response(400, "failed", "Format file tidak didukung.");
+        }
+
+        if ($uploadError === 'size') {
+          return $this->response(400, "failed", "Ukuran file materi melebihi batas maksimum (10MB).");
+        }
+
+        if ($uploadError !== null) {
+          return $this->response(400, "failed", "Isi file materi tidak valid.");
         }
 
         // sanitize raw file name

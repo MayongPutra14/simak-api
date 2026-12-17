@@ -501,3 +501,75 @@ Rollback: `DROP TABLE IF EXISTS `login_rate_limits`;`. No user FK (unknown accou
   - Plain HTTP `check-auth.php` returned `403` HTTPS-required JSON.
   - HTTPS-detected request (`X-Forwarded-Proto: https`) returned normal `401` and included `Strict-Transport-Security: max-age=31536000; includeSubDomains`.
 - Post-test cleanup: temporary external test files removed; no database rows or project files beyond the listed Phase 5.1 changes modified.
+
+---
+
+## 2026-12-17 — Phase 5.2: SQL Injection & Input Validation (Completed)
+
+**Status:** Completed; awaiting approval before 5.3 close-out / Phase 5 gate.
+**Database changes:** None. No schema, table, data, migration, or config file changes.
+
+### Audit result
+
+- Every controller query is a PDO prepared statement. No user input is concatenated into SQL.
+- Dynamic identifiers come from hard-coded maps/constants only (`$columnMap`, `$docColumnMap`, `$statusExpr`, `AUDIT_*` constants, named placeholders built in `AdminLeaderFinanceController`).
+- No request-controlled column names or sort directions exist; `ORDER BY` clauses are fixed strings.
+- `AttendanceRecapService` interpolated `LIMIT`/`OFFSET` from integer values; now cast explicitly at the sink as defense in depth.
+
+### Files modified
+
+- `controllers/AttendanceRecapService.php`: three paginated queries now use `LIMIT " . (int) $perPage . " OFFSET " . (int) $offset`. Output unchanged.
+- `controllers/AdminController.php` (`updateEvent`): `event_id` validated as int; `category`, `zone` (`A`–`F`/`umum`), and `status` validated against enum allowlists (invalid values return `400`); `timeStart`/`timeEnd` rejected when unparsable; latitude/longitude cast to float. Valid payloads behave as before.
+- `api/admin.php`, `api/leader.php`, `api/user.php`: decoded JSON is used only when it is an array; scalar/malformed JSON falls back to `$_POST` (existing fallback).
+- `api/register.php`: array guard; string type/length checks; rejects empty password and `nomor_porsi` over 50 chars or password over 1024 chars with `400`. Valid registration unchanged (`PASSWORD_BCRYPT`, role forced to `user`).
+- `api/logger.php`: scalar JSON payloads are no longer passed to `array_walk_recursive()` (previously caused an empty HTTP 500). Scalar payloads fall back to `$_POST`.
+
+### Tests / verification
+
+- `php -l` passed on all changed files; `composer dump-autoload -o` (76 classes).
+- Live HTTP suite against local Apache/MySQL with disposable admin, leader, and jamaah users (external temp script, not committed): **38/38 checks passed**.
+  - Injection payloads (`' OR 1=1 --`, `UNION SELECT`, `1; DROP TABLE users`, oversized `per_page`) on attendance recap filters/pagination and finance audit search returned no `500` and no SQL error text; `per_page` stayed capped at 100.
+  - Scalar and list JSON bodies returned clean responses (`200` / `404`) instead of `500`.
+  - `update_event` rejected invalid `status`, `zone`, and `category` with `400`, and accepted a valid payload.
+  - Register rejected an empty password (`400`) and still accepted valid data (`200`).
+  - Regression: `get_users_list`, `get_attendance_recap`, `get_finance_overview`, jamaah→admin endpoint `403`, missing token `401`, public exchange-rate endpoint `200`.
+- Cleanup verified: `users=180`, `user_sessions=0`, `refresh_token_history=0`, `login_rate_limits=0`; no test uploads left.
+
+---
+
+## 2026-12-17 — Phase 5.3: XSS & File Upload Review (Completed)
+
+**Status:** Completed; awaiting approval before Phase 5.5 gate.
+**Database changes:** None.
+
+### XSS audit result
+
+- Backend output is JSON only (`json_encode`) in every controller and entrypoint; there is no server-side HTML rendering and no `echo` of raw user content (only `cron_update_event.php` echoes a CLI message).
+- Stored free text is returned verbatim as JSON data: `landing_sections.content` (rich JSON/HTML), event `nama_event`/`deskripsi_event`, user profile fields, and material file names/paths.
+- No backend escaping is applied because escaping JSON data would corrupt it. The XSS risk is at render time in the frontend.
+
+### Frontend XSS risks (for the later frontend phase)
+
+- `landing_sections.content` can contain arbitrary HTML/JSON and must be sanitized before any `dangerouslySetInnerHTML` or equivalent rendering.
+- Event name/description/location/speaker and user profile text must be rendered as text (React escapes by default); never interpolate into `innerHTML`.
+- `photoUrl`/`gambar` and `file_path` are server-provided URLs; the frontend must not treat them as trusted HTML and should restrict schemes to `https`.
+- Uploaded material filenames are sanitized server-side, but the frontend must still escape them when displayed.
+- The API's JSON responses must be parsed, never inserted into the DOM as a string.
+
+### File upload audit & fixes
+
+- Uploads are event materials only; profile images are Cloudinary URL strings, not file uploads.
+- New `src/Http/UploadValidator.php`: extension allowlist (`pdf`, `doc`, `docx`, `ppt`, `pptx`, `xls`, `xlsx`), 10 MB limit, `is_uploaded_file()` check, and `finfo` MIME allowlist per extension. Returns an error code (`extension`, `size`, `content`).
+- `controllers/AdminController.php`, `controllers/LeaderController.php`: `createEvent` and `updateEvent` use the shared validator. Admin `updateEvent` previously had no size or content check; both controllers now reject a PHP/HTML payload renamed to an allowed document extension.
+- `uploads/.htaccess` (rewritten) + `.gitignore` (`!uploads/.htaccess`): added `X-Content-Type-Options: nosniff`, `Content-Disposition: attachment`, and a `FilesMatch` deny for executable script extensions. Stored filenames remain sanitized + randomized, and old-file cleanup/rollback unlink behavior is unchanged.
+
+### Tests / verification
+
+- Same live suite as 5.2 (38/38 checks passed overall), including:
+  - valid PDF accepted on `create_event` for admin and leader;
+  - PHP content renamed `.pdf` rejected with `400` for admin and leader;
+  - >10 MB material rejected with `400` on `update_event` for admin and leader;
+  - served material returns `X-Content-Type-Options: nosniff` and `Content-Disposition: attachment`;
+  - event text containing `<script>`/`onerror` is stored and returned verbatim as JSON data (documented as a frontend escaping requirement).
+- Note: `Content-Disposition: attachment` changes material links from inline view to download; this was included in the approved 5.3 plan.
+- Cleanup verified: no test uploads, `users=180`, sessions/history/rate-limit tables empty.

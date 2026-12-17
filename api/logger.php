@@ -21,6 +21,11 @@ function logIncomingRequest()
     $payload = $_POST; // Fallback ke $_POST jika bukan JSON
   }
 
+  // Scalar JSON (string, number, bool) must not reach array_walk_recursive.
+  if (!is_array($payload)) {
+    $payload = $_POST;
+  }
+
   // 2. Sensor data sensitif (keamanan)
   $sensitiveKeys = ['password', 'secret', 'token', 'pin'];
   array_walk_recursive($payload, function (&$value, $key) use ($sensitiveKeys) {
