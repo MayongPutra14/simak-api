@@ -85,6 +85,14 @@ if (!function_exists('simak_config')) {
             simak_config_error('COOKIE_SAMESITE must be one of: Lax, Strict, None.');
         }
 
+        if ($config['cookie']['path'] === '' || $config['cookie']['path'][0] !== '/') {
+            simak_config_error('COOKIE_PATH must start with "/".');
+        }
+
+        if ($config['cookie']['samesite'] === 'None' && !$config['cookie']['secure']) {
+            simak_config_error('COOKIE_SAMESITE=None requires COOKIE_SECURE=true.');
+        }
+
         if ($config['jwt']['access_ttl'] <= 0 || $config['jwt']['refresh_ttl'] <= 0) {
             simak_config_error('ACCESS_TOKEN_TTL and REFRESH_TOKEN_TTL must be positive integers.');
         }
@@ -119,6 +127,7 @@ if (!function_exists('simak_config')) {
                 'cookie' => [
                     'secure' => simak_config_bool(simak_env('COOKIE_SECURE', 'true')),
                     'samesite' => simak_env('COOKIE_SAMESITE', 'Lax'),
+                    'path' => simak_env('COOKIE_PATH', '/'),
                 ],
                 'db' => [
                     'host' => simak_env('DB_HOST', 'localhost'),

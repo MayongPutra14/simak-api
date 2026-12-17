@@ -78,13 +78,13 @@ Frontend stack (planned at the bottom): React.js + Vite + Axios.
 ## Phase 3 — Authentication API
 
 ### 3.1 Login (`POST /api/login.php`)
-- [ ] Upgrade login to accept `nomor_porsi` and `password`, validate input, verify via `password_verify()`, and apply `password_needs_rehash()` where appropriate.
-- [ ] Create an independent session per login (multiple simultaneous devices allowed).
-- [ ] Return JWT Access Token and compatible user profile fields in the PRD response structure; never return password, hash, raw refresh token, or secrets.
-- [ ] Set Refresh Token as an HttpOnly browser session cookie (no persistent Expires/Max-Age; environment-driven Secure/SameSite/Path).
-- [ ] Store only the Refresh Token hash in the database.
-- [ ] Return generic authentication errors that do not reveal account existence.
-- [ ] Document exact endpoint, payload, response, cookie behavior, and test results in the implementation log.
+- [x] Upgrade login to accept `nomor_porsi` and `password`, validate input, verify via `password_verify()`, and apply `password_needs_rehash()` where appropriate.
+- [x] Create an independent session per login (multiple simultaneous devices allowed).
+- [x] Return JWT Access Token and compatible user profile fields in the PRD response structure; never return password, hash, raw refresh token, or secrets.
+- [x] Set Refresh Token as an HttpOnly browser session cookie (no persistent Expires/Max-Age; environment-driven Secure/SameSite/Path).
+- [x] Store only the Refresh Token hash in the database.
+- [x] Return generic authentication errors that do not reveal account existence.
+- [x] Document exact endpoint, payload, response, cookie behavior, and test results in the implementation log.
 
 ### 3.2 Refresh (`POST /api/refresh.php`)
 - [ ] Read Refresh Token only from the HttpOnly cookie; reject tokens from JSON, form, query, Local Storage, or Session Storage.

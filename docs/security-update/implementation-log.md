@@ -183,3 +183,60 @@ DROP TABLE IF EXISTS `user_sessions`;
   - Invalid/empty refresh token → `invalid`; invalid create user id → `invalid`.
   - User deletion cascade: session gone → validate/rotate `invalid`.
 - Post-test DB state verified clean: `users=180`, `user_sessions=0`, `refresh_token_history=0`.
+
+---
+
+## 2026-12-17 — Phase 3.1: Login Endpoint (`POST /api/login.php`) (Completed)
+
+**Status:** Completed; awaiting approval before Phase 3.2.
+**Database changes:** None (uses `user_sessions` from 2.3; no schema or migration edits).
+
+### Files created / modified
+
+- `.env.example` (modified, tracked): added `COOKIE_PATH=/api` placeholder.
+- `.env` (modified, gitignored): added `COOKIE_PATH=/simak_api/api` for local XAMPP path layout.
+- `config/config.php` (modified): added `cookie.path` from `COOKIE_PATH` (default `/`); validation rejects paths not starting with `/`, and rejects `COOKIE_SAMESITE=None` with `COOKIE_SECURE=false`.
+- `src/Auth/AuthCookie.php` (new): `Simak\Auth\AuthCookie` with `COOKIE_NAME = 'simak_refresh'`, `setRefreshToken(string)` (session cookie: no `Expires`/`Max-Age`), `clearRefreshToken()` (empty value, past `expires`, same attributes so browsers remove it), and `send()` applying env-driven `path`/`secure`/`samesite` with `httponly=true`, no `domain`. No read method yet (Phase 3.2).
+- `api/login.php` (modified): integrated with `TokenService` + `SessionService` + `AuthCookie`.
+
+### Endpoint behavior — `POST /api/login.php`
+
+- **Accepted payloads:** JSON body or `application/x-www-form-urlencoded`/form-data with `nomor_porsi` (trimmed, non-empty string, max 50 chars) and `password` (non-empty string, max 1024 chars). `OPTIONS` preflight unchanged (200).
+- **Verification:** `password_verify()` against `users.password`; unknown accounts run a fixed dummy bcrypt verify so both failure paths take similar time; `password_needs_rehash($hash, PASSWORD_DEFAULT)` rehashes and updates `users.password` (rehash failure logged via `error_log`, never blocks login).
+- **Session creation:** one new independent `user_sessions` row per login (`SessionService::createSession()`, user agent stored); existing sessions are not revoked. Only the SHA-256 hash of the refresh token is stored.
+- **Access token:** `TokenService::issueAccessToken()` (`HS256`, claims `iss`, `aud`, `sub`, `iat`, `nbf`, `exp` = +900s, `jti`, `sid`; no role/zone claims).
+- **Legacy PHP session kept temporarily:** `startApiSession()`, `session_regenerate_id(true)`, `$_SESSION['user_id'|'role'|'zona']` set as before so unmigrated endpoints keep working. Legacy PHP session cookie settings are unchanged (`Path=/`, `HttpOnly`, `SameSite=Lax/None` by HTTPS detection).
+- **Success response (HTTP 200):**
+  ```json
+  {
+    "status": "success",
+    "message": "Login berhasil",
+    "data": {
+      "accessToken": "<jwt>",
+      "user": { "id": 1, "fullName": "...", "portionNumber": "...", "role": "user", "zone": "A", "photoUrl": null, "isCompleted": true },
+      "id": 1, "fullName": "...", "portionNumber": "...", "role": "user", "zone": "A", "photoUrl": null, "isCompleted": true
+    }
+  }
+  ```
+  Nested `user` matches PRD 6.1; flat fields are duplicated temporarily for the current frontend until F2. Never returned: password, password hash, raw refresh token, session id, JWT secret.
+- **Failure response (HTTP 400):** all failure modes (invalid/missing/oversized input, wrong password, unknown `nomor_porsi`, malformed JSON) return the same body `{"status":"failed","status_code":"Bad Request","message":"Nomor Porsi atau Password salah"}`. No refresh cookie is set and no session row is created. Session/token exceptions return generic HTTP 500 `Login gagal diproses` and log the reason (no values) via `error_log`.
+- **Cookie behavior (success only):** `Set-Cookie: simak_refresh=<64 hex>; path=/simak_api/api; HttpOnly; SameSite=Lax` locally (`COOKIE_SECURE=false`); no `Expires`, no `Max-Age`, no `Domain`. Production must set `COOKIE_PATH` to the deployment API path and `COOKIE_SECURE=true` (required for `SameSite=None`).
+- **Unchanged:** CORS header logic (still reflects request `Origin`; centralized allowlist is Phase 5), legacy `api/auth.php`, all other endpoints.
+
+### Tests / verification
+
+- `php -l` passed on `api/login.php`, `src/Auth/AuthCookie.php`, `config/config.php`; `composer dump-autoload` regenerated autoload (71 classes).
+- Config CLI checks: `cookie.path=/simak_api/api`, `secure=false`, `samesite=Lax`; `COOKIE_PATH=bad` rejected (exit 1); `COOKIE_SAMESITE=None` + `COOKIE_SECURE=false` rejected (exit 1).
+- HTTP smoke suite against `http://localhost/simak_api/api/login.php` with a disposable test user (34/34 checks passed, cleaned up; DB back to `users=180`, `user_sessions=0`, `refresh_token_history=0`):
+  - valid JSON login → 200, success envelope, 3-part JWT, nested `user` + flat aliases, no `password`/`refreshToken`/hash strings in body;
+  - `simak_refresh` cookie: 64 hex, `HttpOnly`, `SameSite=Lax`, `Path=/simak_api/api`, no `Expires`/`Max-Age`, no `Secure` locally, no `Domain`; `PHPSESSID` still set;
+  - JWT claims: `sub` = test user id, 32-hex `sid`, `exp-iat=900`, no role/zone; validates via `TokenService::validateAccessToken()`;
+  - `user_sessions` row: `refresh_token_hash` = SHA-256 of cookie token (not raw), `TIMESTAMPDIFF(created_at, expires_at)=14400`, `revoked_at` NULL;
+  - wrong password and unknown `nomor_porsi` → identical 400 bodies, no `simak_refresh` cookie, no new session row;
+  - invalid inputs (empty, missing, array types, 51-char nomor, 1025-char password, malformed JSON) → identical generic 400, no 500s;
+  - form-encoded login succeeds and creates its own session;
+  - repeated logins for one account → 4 distinct sessions, all active (`revoked_at` NULL);
+  - legacy session: `GET /api/user.php?action=get_my_attendance` with the login's `PHPSESSID` → `status: success`; without cookie → `status: failed`.
+- Rehash test: user seeded with bcrypt cost 4 logged in → hash upgraded to cost 10, password still verifies, response contains no hash; second login with current cost leaves hash unchanged; leading/trailing spaces in `nomor_porsi` trimmed. (DB left clean: `users=180`, `user_sessions=0`, `refresh_token_history=0`.)
+- Test scripts kept in the external temp directory; nothing added to the project.
+- Note: login response emits two `PHPSESSID` `Set-Cookie` headers (pre-regeneration and post-regeneration) — pre-existing behavior of `session_start()` + `session_regenerate_id(true)`, browsers apply the last value.
