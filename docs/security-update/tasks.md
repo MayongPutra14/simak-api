@@ -170,19 +170,19 @@ Frontend stack (planned at the bottom): React.js + Vite + Axios.
 
 ## Phase 6 — Backend Testing & Verification
 
-- [ ] Verify login for admin, leader, and Jamaah roles; verify invalid credentials and generic errors.
-- [ ] Verify Access Token expiry (15 minutes), invalid signature, invalid issuer/audience, and missing/expired token rejection (HTTP 401).
-- [ ] Verify Refresh Token rotation, 4-hour absolute expiry, reuse detection/session revocation, and HttpOnly cookie constraints.
-- [ ] Verify revoked session cannot use a still-valid Access Token (`POST /api/logout.php` then protected endpoint).
-- [ ] Verify multiple simultaneous sessions per account remain independent.
-- [ ] Verify session cookie has no persistent expiration and stale/restored session state cannot bypass backend validation.
-- [ ] Verify RBAC: Jamaah blocked from admin endpoints (403), Leader blocked from other zones, Admin permissions preserved.
-- [ ] Verify client-supplied role/user_id manipulation does not grant access.
-- [ ] Verify CSRF rejection for missing/invalid tokens and untrusted origin CORS rejection.
-- [ ] Verify rate limiting behavior on repeated failed logins.
-- [ ] Verify SQL injection payloads do not cause unauthorized database operations.
-- [ ] Verify existing Finance and Attendance operations still work (regression tests for affected endpoints).
-- [ ] Record all test evidence and results in `docs/security-update/implementation-log.md`.
+- [x] Verify login for admin, leader, and Jamaah roles; verify invalid credentials and generic errors.
+- [x] Verify Access Token expiry (15 minutes), invalid signature, invalid issuer/audience, and missing/expired token rejection (HTTP 401).
+- [x] Verify Refresh Token rotation, 4-hour absolute expiry, reuse detection/session revocation, and HttpOnly cookie constraints.
+- [x] Verify revoked session cannot use a still-valid Access Token (`POST /api/logout.php` then protected endpoint).
+- [x] Verify multiple simultaneous sessions per account remain independent.
+- [x] Verify session cookie has no persistent expiration and stale/restored session state cannot bypass backend validation.
+- [x] Verify RBAC: Jamaah blocked from admin endpoints (403), Leader blocked from other zones, Admin permissions preserved.
+- [x] Verify client-supplied role/user_id manipulation does not grant access.
+- [x] Verify CSRF rejection for missing/invalid tokens and untrusted origin CORS rejection.
+- [x] Verify rate limiting behavior on repeated failed logins.
+- [x] Verify SQL injection payloads do not cause unauthorized database operations.
+- [x] Verify existing Finance and Attendance operations still work (regression tests for affected endpoints).
+- [x] Record all test evidence and results in `docs/security-update/implementation-log.md`.
 - [ ] Pause for approval before starting Phase 7.
 
 ---

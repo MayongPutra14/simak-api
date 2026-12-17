@@ -614,3 +614,59 @@ Rollback: `DROP TABLE IF EXISTS `login_rate_limits`;`. No user FK (unknown accou
 ### Phase 5 gate
 
 - Phase 5.1–5.4 are complete and verified. Paused for approval before Phase 6 (Backend Testing & Verification).
+
+---
+
+## 2026-12-17 — Phase 6: Backend Testing & Verification (Completed)
+
+**Status:** Completed and verified; awaiting approval before Phase 7.
+**Database changes:** None. No schema, table, data, migration, or config file changes. Disposable test rows were created and fully removed.
+
+### Files created / modified
+
+- `docs/security-update/tasks.md` (modified): Phase 6 items checked, except the Phase 7 pause gate.
+- `docs/security-update/implementation-log.md` (modified): this evidence entry.
+- No application source, config, `.env`, or database schema file was changed.
+
+### Test setup
+
+- External temporary PHP harness in the user temp directory (not committed), live HTTP against `http://localhost/simak_api/api`.
+- Five disposable users (admin, leader zone A, jamaah zone A, jamaah zone B, rate-limit user) with a known password; all removed afterwards.
+- Expired, tampered, forged-issuer/audience, wrong-secret, and `alg=none` JWTs were crafted externally from the existing configuration; no `.env` change and no secret was recorded.
+- Finance and Attendance checks used read-only actions only; no business data was written.
+- DB snapshot before and after: `users=180`, `user_sessions=0`, `refresh_token_history=0`, `login_rate_limits=0`, `events=14`.
+
+### Results: 26/26 checks passed
+
+- **SEC-001 PASS** — valid login for admin, leader, and jamaah; access token TTL 900s; no role/zone claims; 32-hex `sid`.
+- **SEC-002 PASS** — invalid password and unknown account both return HTTP 400 with the same generic message and no user data.
+- **SEC-003 PASS** — `user.php`, `admin.php`, `leader.php`, `check-auth.php`, and a `Basic` scheme all rejected with HTTP 401 when unauthenticated.
+- **SEC-004 PASS** — expired (correctly signed) access token rejected with HTTP 401 by a protected endpoint and `check-auth`.
+- **SEC-005 PASS** — tampered claims, wrong issuer, wrong audience, wrong secret, and `alg=none` all rejected with HTTP 401.
+- **SEC-006 PASS** — valid refresh returns a new access token and rotates both refresh and CSRF cookies; no refresh token in the body.
+- **SEC-007 PASS** — old refresh token reused after the grace window returns 401, revokes the session, and invalidates its access token.
+- **SEC-008 PASS** — refresh after the session's absolute expiry returns 401; its access token also returns 401.
+- **SEC-009 PASS** — logout returns 200 and sets `revoked_at` for the current session.
+- **SEC-010 PASS** — a still-valid access token and refresh cookie are rejected after revocation.
+- **SEC-011 PASS** — jamaah→admin 403, leader→admin 403, admin→admin 200, jamaah→leader 403; body `role`/`user_id` spoofing grants nothing, and `get_profile` returns the caller's own id.
+- **SEC-012 PASS** — a leader assigned zone A requesting zone B (`zona`/`zone` in the body) still gets scope `A` and zone-A rows only; cross-user attendance access returns 403.
+- **SEC-013 PASS** — untrusted `Origin` gets HTTP 403 with no `Access-Control-Allow-Origin` (request and preflight); trusted origin is echoed with `Access-Control-Allow-Credentials: true`. Browser enforcement is noted as frontend.
+- **SEC-014 PASS** — refresh/logout rejected with 401 for missing, wrong, cookie-less, and mismatched CSRF tokens; a valid token still refreshes (200).
+- **SEC-015 PASS** — SQLi payloads in login and admin `id` returned 400, no unauthorized rows were exposed, `users` was unchanged, and the `DROP TABLE` payload left the table intact.
+- **SEC-016 PASS (backend half)** — profile containing `<script>` is returned as `application/json`, never as an HTML document. Actual execution must be checked in the frontend.
+- **SEC-017 PASS (backend half)** — two simultaneous refreshes produced exactly one 200 and one 401, did not revoke the session, and the winner's token refreshed again. Cross-tab coordination belongs to the frontend.
+- **SEC-018 PASS (backend half)** — refresh without a cookie and a restored/stale access token both return 401. Browser reopen behavior must be checked in the frontend.
+- **SEC-019 PASS** — two logins create distinct sessions; logging out device 1 leaves device 2's token working (200).
+- **SEC-020 PASS** — 16/16 read-only Finance and Attendance endpoints returned 200 across jamaah, leader, and admin.
+- **TASK PASS** — refresh cookie is `HttpOnly`, `SameSite=Lax`, path-scoped, and has no `Expires`/`Max-Age`; CSRF cookie is readable; five failed logins followed by a correct password returned 429 with `Retry-After: 30`.
+- **TASK PASS** — DB restored exactly to baseline; zero test users, sessions, history, or rate-limit rows remain.
+
+### Deferred to the frontend/browser phase
+
+- SEC-016: real XSS execution in the rendered UI.
+- SEC-017: one coordinated refresh across tabs/windows.
+- SEC-018: browser reopen and session-restore behavior.
+
+### Phase 6 gate
+
+- Phase 6 is complete and verified. Paused for approval before Phase 7 (Legacy Authentication Removal).
