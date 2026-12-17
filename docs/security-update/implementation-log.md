@@ -795,3 +795,13 @@ Rollback: `DROP TABLE IF EXISTS `login_rate_limits`;`. No user FK (unknown accou
 ### Frontend contract
 
 - Unchanged: public URLs remain `/simak_api/api/<entrypoint>.php`, and request/response shapes, cookies (`simak_refresh`, `simak_csrf`), and CSRF headers are untouched.
+
+---
+
+## 2026-12-17 — Follow-up: AGENTS.md alignment & `update_user_profile` check (Completed)
+
+**Database changes:** None. No application code changed.
+
+- `AGENTS.md` updated to match the current backend: `src/` layout (`Controllers/`, `Services/`, `Core/`), `src/Core/koneksi.php`, `api/` as public entrypoints only, centralized JWT/session auth and CORS, current error-handling behavior, and `.htaccess` blocking `src/`.
+- `api/user.php` left untouched: `update_user_profile` already routes to `UserController::updateUserProfile()` (fixed in `7ae3979`), guarded by `AuthMiddleware` role `user`; the controller derives `userId` from the session and rejects a mismatched payload `user_id`.
+- Verification: `php -l api/user.php` passed; unauthenticated `update_user_profile` and `get_profile` returned 401 JSON (no fatal/undefined variable); public `get_exchange_rate` returned 200; all three requests appear in `logs/api_request_2026-12-17.log`; no recent PHP fatal/undefined errors in the Apache error log.
