@@ -1,5 +1,7 @@
 <?php
 
+use Simak\Auth\AuthMiddleware;
+
 class UserController
 {
   private $conn;
@@ -10,10 +12,31 @@ class UserController
   }
 
   /**
+   * Return the authenticated jamaah context for this request.
+   */
+  private function authContext()
+  {
+    $context = AuthMiddleware::current();
+    if (!$context) {
+      $this->response(401, "failed", "Sesi login tidak valid, silakan login kembali.");
+    }
+    if (($context['role'] ?? null) !== 'user') {
+      $this->response(403, "failed", "Endpoint ini hanya dapat diakses oleh jamaah.");
+    }
+    return $context;
+  }
+
+  /**
    * Helper privat untuk mengembalikan response JSON standar
    */
   private function response($statusCode, $statusText, $message, $data = null)
   {
+    // Internal details stay in the log, never in the API response.
+    if ($statusCode >= 500) {
+      error_log('[api] ' . $message);
+      $message = 'Terjadi kesalahan pada server.';
+    }
+
     http_response_code($statusCode);
     $payload = [
       "status" => $statusText,
@@ -60,13 +83,14 @@ class UserController
   // UPDATE PASSWORD
   public function updatePassword($data)
   {
-    // 1. Ambil data input
-    $user_id = $data['user_id'] ?? '';
+    // 1. Identity comes from the verified token session
+    $authUser = $this->authContext();
+    $user_id = $authUser['userId'];
     $password_baru = $data['newPassword'] ?? '';
 
     // 2. Validasi input kosong
-    if (empty($user_id) || empty($password_baru)) {
-      return $this->response(400, "failed", "User ID dan password baru wajib diisi.");
+    if (empty($password_baru)) {
+      return $this->response(400, "failed", "Password baru wajib diisi.");
     }
 
     try {
@@ -103,8 +127,8 @@ class UserController
    */
   public function getProfile($data)
   {
-    // 1. Retrieve user_id from payload (fallback to $_GET if missing)
-    $user_id = $data['user_id'] ?? $_GET['user_id'] ?? '';
+    // 1. Identity always comes from the verified token session
+    $user_id = $this->authContext()['userId'];
 
     // 2. Validate user_id
     if (empty($user_id)) {
@@ -237,8 +261,16 @@ class UserController
    */
   public function updateUserProfile($requestData)
   {
-    // 1. SANITIZE & VALIDATE INPUTS
-    $userId = $requestData['user_id'] ?? '';
+    // 1. Identity always comes from the verified token session
+    $authUser = $this->authContext();
+    $claimedUserId = $requestData['user_id'] ?? null;
+
+    if ($claimedUserId !== null && $claimedUserId !== ''
+      && (string) $claimedUserId !== (string) $authUser['userId']) {
+      return $this->response(403, "failed", "Anda hanya dapat memperbarui profil milik sendiri.");
+    }
+
+    $userId = $authUser['userId'];
 
     if (empty($userId)) {
       return $this->response(400, "failed", "User ID is invalid or missing.");
@@ -345,8 +377,8 @@ class UserController
    */
   public function getDashboardEvent($data)
   {
-    // 1. Retrieve user_id from request body or query parameter
-    $user_id = $data['user_id'] ?? $_GET['user_id'] ?? '';
+    // 1. Identity always comes from the verified token session
+    $user_id = $this->authContext()['userId'];
 
     // 2. Validate required user_id
     if (empty($user_id)) {
@@ -410,8 +442,8 @@ class UserController
    */
   public function getevents($data)
   {
-    // 1. Retrieve user_id from request body or query parameter
-    $user_id = $data['user_id'] ?? $_GET['user_id'] ?? '';
+    // 1. Identity always comes from the verified token session
+    $user_id = $this->authContext()['userId'];
 
     // 2. Validate required user_id
     if (empty($user_id)) {
@@ -482,26 +514,14 @@ class UserController
    */
   public function getMyAttendance($data)
   {
-    try {
-      $authUser = getAuthenticatedUser($this->conn);
-    } catch (Exception $e) {
-      error_log("Failed to resolve attendance session: " . $e->getMessage());
-      return $this->response(200, "failed", "Gagal memvalidasi sesi login. Silakan coba lagi.");
-    }
-
-    // The contract requires application failures to arrive in the JSON body.
-    if (!$authUser) {
-      return $this->response(200, "failed", "Sesi login tidak valid, silakan login kembali.");
-    }
-
-    if (($authUser['role'] ?? '') !== 'user') {
-      return $this->response(200, "failed", "Endpoint ini hanya dapat diakses oleh jamaah.");
-    }
+    // identity comes from the verified token session
+    $authUser = $this->authContext();
+    $userId = $authUser['userId'];
 
     $claimedUserId = $data['user_id'] ?? null;
     if ($claimedUserId !== null && $claimedUserId !== ''
-      && (string) $claimedUserId !== (string) $authUser['id']) {
-      return $this->response(200, "failed", "Anda hanya dapat melihat riwayat absensi milik sendiri.");
+      && (string) $claimedUserId !== (string) $userId) {
+      return $this->response(403, "failed", "Anda hanya dapat melihat riwayat absensi milik sendiri.");
     }
 
     try {
@@ -531,7 +551,7 @@ class UserController
       ";
 
       $stmt = $this->conn->prepare($sql);
-      $stmt->execute([':user_id' => $authUser['id']]);
+      $stmt->execute([':user_id' => $userId]);
       $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
       $records = array_map(function ($row) {
@@ -592,16 +612,24 @@ class UserController
    */
   public function submitAttendance($data)
   {
+    // identity comes from the verified token session
+    $authUser = $this->authContext();
+    $claimedUserId = $data['userId'] ?? $data['user_id'] ?? null;
+
+    if ($claimedUserId !== null && $claimedUserId !== ''
+      && (string) $claimedUserId !== (string) $authUser['userId']) {
+      $this->response(403, "error", "Anda hanya dapat melakukan absensi untuk akun sendiri.");
+    }
+
     if (
-      empty($data['userId']) ||
       empty($data['qrHash']) ||
       !isset($data['latitude']) ||
       !isset($data['longitude'])
     ) {
-      $this->response(400, "error", "Data tidak lengkap. 'userId', 'qrHash', dan koordinat lokasi wajib diisi.");
+      $this->response(400, "error", "Data tidak lengkap. 'qrHash' dan koordinat lokasi wajib diisi.");
     }
 
-    $userId = $data['userId'];
+    $userId = $authUser['userId'];
     $qrHash = trim($data['qrHash']);
     $userLat = (float) $data['latitude'];
     $userLng = (float) $data['longitude'];

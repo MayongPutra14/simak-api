@@ -89,6 +89,27 @@ CREATE TABLE `exchange_rates` (
 -- --------------------------------------------------------
 
 --
+-- Table structure for table `finance_audit_logs`
+--
+
+CREATE TABLE `finance_audit_logs` (
+  `id` bigint(20) unsigned NOT NULL,
+  `actor_id` int(10) unsigned NOT NULL,
+  `actor_role` enum('admin','leader') NOT NULL,
+  `action_type` enum('create','update','correct','manual_override','deactivate','reactivate','verify','reject','void') NOT NULL,
+  `entity_type` enum('payment_item','jamaah_payment','jamaah_obligation','organization_transaction') NOT NULL,
+  `entity_id` bigint(20) unsigned NOT NULL,
+  `reference_no` varchar(40) DEFAULT NULL,
+  `zone` char(1) DEFAULT NULL,
+  `before_values` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`before_values`)),
+  `after_values` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL CHECK (json_valid(`after_values`)),
+  `note` varchar(255) DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp()
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- --------------------------------------------------------
+
+--
 -- Table structure for table `keberangkatan`
 --
 
@@ -130,6 +151,22 @@ CREATE TABLE `landing_sections` (
   `content` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL CHECK (json_valid(`content`)),
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
   `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- --------------------------------------------------------
+
+--
+-- Table structure for table `login_rate_limits`
+--
+
+CREATE TABLE `login_rate_limits` (
+  `scope` enum('account','ip') NOT NULL,
+  `identifier_hash` char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `failed_count` int(11) NOT NULL DEFAULT 0,
+  `block_count` int(11) NOT NULL DEFAULT 0,
+  `window_started_at` datetime NOT NULL,
+  `blocked_until` datetime DEFAULT NULL,
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 -- --------------------------------------------------------
@@ -202,6 +239,19 @@ CREATE TABLE `payment_transactions` (
 -- --------------------------------------------------------
 
 --
+-- Table structure for table `refresh_token_history`
+--
+
+CREATE TABLE `refresh_token_history` (
+  `id` bigint(20) NOT NULL,
+  `session_id` varchar(64) NOT NULL,
+  `token_hash` char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `used_at` datetime NOT NULL DEFAULT current_timestamp()
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- --------------------------------------------------------
+
+--
 -- Table structure for table `user_payment_obligations`
 --
 
@@ -215,6 +265,24 @@ CREATE TABLE `user_payment_obligations` (
   `due_date` date DEFAULT NULL,
   `created_at` datetime NOT NULL DEFAULT current_timestamp(),
   `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- --------------------------------------------------------
+
+--
+-- Table structure for table `user_sessions`
+--
+
+CREATE TABLE `user_sessions` (
+  `id` bigint(20) NOT NULL,
+  `user_id` int(11) NOT NULL,
+  `session_id` varchar(64) NOT NULL,
+  `refresh_token_hash` char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `expires_at` datetime NOT NULL,
+  `revoked_at` datetime DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `last_used_at` datetime DEFAULT NULL,
+  `user_agent` varchar(500) DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 -- --------------------------------------------------------
@@ -295,6 +363,13 @@ ALTER TABLE `landing_sections`
   ADD UNIQUE KEY `uk_landing_section_key` (`section_key`);
 
 --
+-- Indexes for table `login_rate_limits`
+--
+ALTER TABLE `login_rate_limits`
+  ADD PRIMARY KEY (`scope`,`identifier_hash`),
+  ADD KEY `idx_blocked_until` (`blocked_until`);
+
+--
 -- Indexes for table `users`
 --
 ALTER TABLE `users`
@@ -308,6 +383,16 @@ ALTER TABLE `users`
 ALTER TABLE `exchange_rates`
   ADD PRIMARY KEY (`id`),
   ADD UNIQUE KEY `uq_pair_date` (`base_currency`,`quote_currency`,`rate_date`);
+
+--
+-- Indexes for table `finance_audit_logs`
+--
+ALTER TABLE `finance_audit_logs`
+  ADD PRIMARY KEY (`id`),
+  ADD KEY `idx_zone_created` (`zone`,`created_at`),
+  ADD KEY `idx_entity` (`entity_type`,`entity_id`),
+  ADD KEY `idx_actor` (`actor_id`),
+  ADD KEY `idx_action_created` (`action_type`,`created_at`);
 
 --
 -- Indexes for table `organization_transactions`
@@ -347,6 +432,23 @@ ALTER TABLE `user_payment_obligations`
   ADD KEY `idx_user_status` (`user_id`,`status`),
   ADD KEY `idx_user_due` (`user_id`,`due_date`),
   ADD KEY `fk_obl_item` (`payment_item_id`);
+
+--
+-- Indexes for table `refresh_token_history`
+--
+ALTER TABLE `refresh_token_history`
+  ADD PRIMARY KEY (`id`),
+  ADD UNIQUE KEY `uq_session_token` (`session_id`,`token_hash`),
+  ADD KEY `idx_session_id` (`session_id`);
+
+--
+-- Indexes for table `user_sessions`
+--
+ALTER TABLE `user_sessions`
+  ADD PRIMARY KEY (`id`),
+  ADD UNIQUE KEY `uq_session_id` (`session_id`),
+  ADD KEY `idx_user_id` (`user_id`),
+  ADD KEY `idx_expires_at` (`expires_at`);
 
 --
 -- AUTO_INCREMENT for dumped tables
@@ -389,6 +491,12 @@ ALTER TABLE `exchange_rates`
   MODIFY `id` int(11) unsigned NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=1;
 
 --
+-- AUTO_INCREMENT for table `finance_audit_logs`
+--
+ALTER TABLE `finance_audit_logs`
+  MODIFY `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=1;
+
+--
 -- AUTO_INCREMENT for table `organization_transactions`
 --
 ALTER TABLE `organization_transactions`
@@ -411,6 +519,18 @@ ALTER TABLE `payment_transactions`
 --
 ALTER TABLE `user_payment_obligations`
   MODIFY `id` int(11) unsigned NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=1;
+
+--
+-- AUTO_INCREMENT for table `refresh_token_history`
+--
+ALTER TABLE `refresh_token_history`
+  MODIFY `id` bigint(20) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=1;
+
+--
+-- AUTO_INCREMENT for table `user_sessions`
+--
+ALTER TABLE `user_sessions`
+  MODIFY `id` bigint(20) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=1;
 
 --
 -- Constraints for dumped tables
@@ -450,6 +570,12 @@ ALTER TABLE `payment_transactions`
 ALTER TABLE `user_payment_obligations`
   ADD CONSTRAINT `fk_obl_item` FOREIGN KEY (`payment_item_id`) REFERENCES `payment_items` (`id`),
   ADD CONSTRAINT `fk_obl_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE;
+
+--
+-- Constraints for table `user_sessions`
+--
+ALTER TABLE `user_sessions`
+  ADD CONSTRAINT `fk_user_sessions_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE;
 COMMIT;
 
 /*!40101 SET CHARACTER_SET_CLIENT=@OLD_CHARACTER_SET_CLIENT */;

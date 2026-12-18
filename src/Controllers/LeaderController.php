@@ -1,6 +1,8 @@
 <?php
 
-require_once __DIR__ . '/AttendanceRecapService.php';
+use Simak\Auth\AuthMiddleware;
+
+require_once __DIR__ . '/../Services/AttendanceRecapService.php';
 
 class LeaderController
 {
@@ -12,10 +14,44 @@ class LeaderController
   }
 
   /**
+   * Return the authenticated leader context for this request.
+   */
+  private function authContext()
+  {
+    $context = AuthMiddleware::current();
+    if (!$context) {
+      $this->response(401, "failed", "Sesi login tidak valid, silakan login kembali.");
+    }
+    if (($context['role'] ?? null) !== 'leader') {
+      $this->response(403, "failed", "Endpoint ini hanya dapat diakses oleh leader.");
+    }
+    return $context;
+  }
+
+  /**
+   * Return the leader's assigned zone from the trusted context.
+   */
+  private function authZone()
+  {
+    $context = $this->authContext();
+    $zone = trim((string) ($context['zone'] ?? ''));
+    if ($zone === '') {
+      $this->response(403, "failed", "Akun leader belum memiliki zona yang ditetapkan. Hubungi admin.");
+    }
+    return strtoupper($zone);
+  }
+
+  /**
    * Private helper to return standardized JSON response
    */
   private function response($statusCode, $statusText, $message, $requestData = null)
   {
+    // Internal details stay in the log, never in the API response.
+    if ($statusCode >= 500) {
+      error_log('[api] ' . $message);
+      $message = 'Terjadi kesalahan pada server.';
+    }
+
     http_response_code($statusCode);
     $payload = [
       "status" => $statusText,
@@ -65,8 +101,9 @@ class LeaderController
   // update password
   public function updatePassword($requestData)
   {
-    // extract input parameters from request payload
-    $user_id = $requestData['user_id'] ?? '';
+    // identity comes from the verified token session, never the payload
+    $authUser = $this->authContext();
+    $user_id = $authUser['userId'];
     $password_baru = $requestData['newPassword'] ?? '';
 
     // validate required fields
@@ -114,33 +151,16 @@ class LeaderController
     $porsi = trim($requestData['nomor_porsi'] ?? '');
     $wa = trim($requestData['whatsapp'] ?? '');
     $password = $requestData['password'] ?? '';
-    $role = $requestData['role'] ?? '';
-
-    $leader_id = $requestData['leader_id'] ?? '';
-    $zone = $requestData['zone'] ?? '';
+    // leaders can only create jamaah accounts
+    $role = 'user';
 
     if (empty($nama) || empty($porsi) || empty($wa)) {
       return $this->response(400, "error", "All fields (fullName/nama_lengkap, portionNumber/nomor_porsi, whatsapp) are required.");
     }
 
     try {
-      // 2. FETCH LEADER ZONE IF NOT PROVIDED
-      if (empty($zone)) {
-        if (empty($leader_id)) {
-          return $this->response(400, "error", "ID Ketua atau Zona diperlukan untuk memverifikasi akses Anda. Silakan lengkapi data terlebih dahulu.");
-        }
-
-        $queryZone = "SELECT zona FROM users WHERE id = :leader_id AND role = 'leader' LIMIT 1";
-        $stmtZone = $this->conn->prepare($queryZone);
-        $stmtZone->execute([':leader_id' => $leader_id]);
-        $leader = $stmtZone->fetch(PDO::FETCH_ASSOC);
-
-        if (!$leader || empty($leader['zona'])) {
-          return $this->response(404, "error", "Data ketua atau zona tugas tidak ditemukan.");
-        }
-
-        $zone = $leader['zona'];
-      }
+      // 2. ZONE COMES FROM THE AUTHENTICATED LEADER SESSION
+      $zone = $this->authZone();
 
       // 3. CHECK FOR EXISTING PORTION NUMBER OR WHATSAPP
       $checkStmt = $this->conn->prepare("SELECT id FROM users WHERE nomor_porsi = ? OR whatsapp = ? LIMIT 1");
@@ -198,30 +218,10 @@ class LeaderController
   public function getUsers($requestData)
   {
     try {
-      // STEP 1: VALIDATE REQUIRED PARAMETERS
-      $leaderId = $requestData['leader_id'] ?? null;
-      $zone = $requestData['zone'] ?? null;
+      // STEP 1: ZONE COMES FROM THE AUTHENTICATED LEADER SESSION
+      $zone = $this->authZone();
 
-      // STEP 2: IF ZONE IS NOT PROVIDED, FETCH ZONE FROM LEADER'S PROFILE
-      if (empty($zone)) {
-        if (empty($leaderId)) {
-          return $this->response(400, "error", "Leader ID or Zone is required.");
-        }
-
-        $queryGetZone = "SELECT zona FROM users WHERE id = :leader_id AND role = 'leader' LIMIT 1";
-        $stmtZone = $this->conn->prepare($queryGetZone);
-        $stmtZone->bindParam(':leader_id', $leaderId);
-        $stmtZone->execute();
-        $leader = $stmtZone->fetch(PDO::FETCH_ASSOC);
-
-        if (!$leader || empty($leader['zona'])) {
-          return $this->response(404, "error", "Leader data or assigned zone not found.");
-        }
-
-        $zone = $leader['zona'];
-      }
-
-      // STEP 3: FETCH USERS FILTERED BY LEADER'S ZONE
+      // STEP 2: FETCH USERS FILTERED BY LEADER'S ZONE
       $querySql = "
             SELECT 
                 u.id,
@@ -271,32 +271,14 @@ class LeaderController
   {
     // 1. SANITIZE & VALIDATE INPUTS
     $user_id = $requestData['user_id'] ?? '';
-    $leader_id = $requestData['leader_id'] ?? '';
-    $zone = $requestData['zone'] ?? '';
 
     if (empty($user_id)) {
       return $this->response(400, "failed", "User ID is invalid or missing.");
     }
 
     try {
-      // 2. FETCH LEADER ZONE IF NOT PROVIDED FROM FRONTEND
-      if (empty($zone)) {
-        if (empty($leader_id)) {
-          return $this->response(400, "failed", "Leader ID or Zone is required for authorization.");
-        }
-
-        $queryGetZone = "SELECT zona FROM users WHERE id = :leader_id AND role = 'leader' LIMIT 1";
-        $stmtZone = $this->conn->prepare($queryGetZone);
-        $stmtZone->bindParam(':leader_id', $leader_id);
-        $stmtZone->execute();
-        $leader = $stmtZone->fetch(PDO::FETCH_ASSOC);
-
-        if (!$leader || empty($leader['zona'])) {
-          return $this->response(404, "failed", "Leader data or assigned zone not found.");
-        }
-
-        $zone = $leader['zona'];
-      }
+      // 2. ZONE COMES FROM THE AUTHENTICATED LEADER SESSION
+      $zone = $this->authZone();
 
       // 3. FETCH USER AND DEPARTURE DETAILS WITH ZONE VERIFICATION
       $sql = "
@@ -407,28 +389,14 @@ class LeaderController
   {
     // 1. SANITIZE & VALIDATE REQUIRED IDENTIFIERS
     $userId = $requestData['user_id'] ?? '';
-    $leaderId = $requestData['leader_id'] ?? '';
 
     if (empty($userId)) {
       return $this->response(400, "failed", "User ID is invalid or missing.");
     }
 
-    if (empty($leaderId)) {
-      return $this->response(400, "failed", "Leader ID is required for authorization.");
-    }
-
     try {
-      // 2. FETCH AUTHORIZED LEADER ZONE DIRECTLY FROM DATABASE
-      $queryZone = "SELECT zona FROM users WHERE id = :leader_id AND role = 'leader' LIMIT 1";
-      $stmtZone = $this->conn->prepare($queryZone);
-      $stmtZone->execute([':leader_id' => $leaderId]);
-      $leader = $stmtZone->fetch(PDO::FETCH_ASSOC);
-
-      if (!$leader || empty($leader['zona'])) {
-        return $this->response(404, "failed", "Leader data or assigned zone not found.");
-      }
-
-      $leaderZone = $leader['zona'];
+      // 2. ZONE COMES FROM THE AUTHENTICATED LEADER SESSION
+      $leaderZone = $this->authZone();
 
       // 3. VERIFY TARGET USER BELONGS TO LEADER'S ZONE & FETCH EXISTING DATA
       $verifyUserStmt = $this->conn->prepare("SELECT * FROM users WHERE id = :user_id AND zona = :zone LIMIT 1");
@@ -557,31 +525,14 @@ class LeaderController
   {
     // 1. SANITIZE & VALIDATE INPUTS
     $userId = $requestData['user_id'] ?? '';
-    $leaderId = $requestData['leader_id'] ?? '';
-    $leaderZone = $requestData['zone_leader'] ?? $requestData['zone'] ?? '';
 
     if (empty($userId)) {
       return $this->response(400, "failed", "User ID is required.");
     }
 
     try {
-      // 2. FETCH LEADER ZONE IF NOT PROVIDED FROM FRONTEND
-      if (empty($leaderZone)) {
-        if (empty($leaderId)) {
-          return $this->response(400, "failed", "Leader ID or Zone is required for authorization.");
-        }
-
-        $queryZone = "SELECT zona FROM users WHERE id = :leader_id AND role = 'leader' LIMIT 1";
-        $stmtZone = $this->conn->prepare($queryZone);
-        $stmtZone->execute([':leader_id' => $leaderId]);
-        $leader = $stmtZone->fetch(PDO::FETCH_ASSOC);
-
-        if (!$leader || empty($leader['zona'])) {
-          return $this->response(404, "failed", "Leader data or assigned zone not found.");
-        }
-
-        $leaderZone = $leader['zona'];
-      }
+      // 2. ZONE COMES FROM THE AUTHENTICATED LEADER SESSION
+      $leaderZone = $this->authZone();
 
       // 3. VERIFY TARGET USER BELONGS TO LEADER'S ZONE
       $verifyStmt = $this->conn->prepare("SELECT id FROM users WHERE id = :user_id AND zona = :zone LIMIT 1");
@@ -856,6 +807,12 @@ class LeaderController
         $this->conn->rollBack();
       }
 
+      // Keep intentional business messages, never raw database errors.
+      if ($e instanceof \PDOException) {
+        error_log('[api] edit user database error: ' . $e->getMessage());
+        return $this->response(400, "failed", "Gagal memperbarui data pengguna.");
+      }
+
       return $this->response(400, "failed", $e->getMessage());
     }
   }
@@ -871,8 +828,6 @@ class LeaderController
   {
     // 1. SANITIZE & VALIDATE INPUTS
     $userId = $requestData['user_id'] ?? '';
-    $leaderId = $requestData['leader_id'] ?? '';
-    $zone = $requestData['zone'] ?? '';
 
     if (empty($userId)) {
       return $this->response(400, "failed", "User ID is invalid or missing.");
@@ -905,23 +860,8 @@ class LeaderController
     $isCompleted = isset($requestData['isCompleted']) ? (int) $requestData['isCompleted'] : null;
 
     try {
-      // 2. FETCH LEADER ZONE IF NOT PROVIDED FROM FRONTEND
-      if (empty($zone)) {
-        if (empty($leaderId)) {
-          return $this->response(400, "failed", "Leader ID or Zone is required for authorization.");
-        }
-
-        $queryZone = "SELECT zona FROM users WHERE id = :leader_id AND role = 'leader' LIMIT 1";
-        $stmtZone = $this->conn->prepare($queryZone);
-        $stmtZone->execute([':leader_id' => $leaderId]);
-        $leader = $stmtZone->fetch(PDO::FETCH_ASSOC);
-
-        if (!$leader || empty($leader['zona'])) {
-          return $this->response(404, "failed", "Leader data or assigned zone not found.");
-        }
-
-        $zone = $leader['zona'];
-      }
+      // 2. ZONE COMES FROM THE AUTHENTICATED LEADER SESSION
+      $zone = $this->authZone();
 
       // 3. VERIFY TARGET USER BELONGS TO LEADER'S ZONE
       $verifyUserStmt = $this->conn->prepare("SELECT id FROM users WHERE id = :user_id AND zona = :zone LIMIT 1");
@@ -1043,31 +983,14 @@ class LeaderController
   {
     // 1. SANITIZE & VALIDATE INPUTS
     $userId = $requestData['user_id'] ?? '';
-    $leaderId = $requestData['leader_id'] ?? '';
-    $zone = $requestData['zone'] ?? '';
 
     if (empty($userId)) {
       return $this->response(400, "error", "User ID is required.");
     }
 
     try {
-      // 2. FETCH LEADER ZONE IF NOT PROVIDED FROM FRONTEND
-      if (empty($zone)) {
-        if (empty($leaderId)) {
-          return $this->response(400, "error", "Leader ID or Zone is required for authorization.");
-        }
-
-        $queryZone = "SELECT zona FROM users WHERE id = :leader_id AND role = 'leader' LIMIT 1";
-        $stmtZone = $this->conn->prepare($queryZone);
-        $stmtZone->execute([':leader_id' => $leaderId]);
-        $leader = $stmtZone->fetch(PDO::FETCH_ASSOC);
-
-        if (!$leader || empty($leader['zona'])) {
-          return $this->response(404, "error", "Leader data or assigned zone not found.");
-        }
-
-        $zone = $leader['zona'];
-      }
+      // 2. ZONE COMES FROM THE AUTHENTICATED LEADER SESSION
+      $zone = $this->authZone();
 
       // 3. VERIFY TARGET USER BELONGS TO LEADER'S ZONE BEFORE DELETION
       $verifyStmt = $this->conn->prepare("SELECT id FROM users WHERE id = :user_id AND zona = :zone LIMIT 1");
@@ -1202,20 +1125,22 @@ class LeaderController
     if (isset($files['material']) && $files['material']['error'] === UPLOAD_ERR_OK) {
       $file = $files['material'];
 
-      $allowedExtensions = ['pdf', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx'];
-      $fileExtension = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
+      [$fileExtension, $uploadError] = \Simak\Http\UploadValidator::checkMaterial($file);
 
-      if (!in_array($fileExtension, $allowedExtensions, true)) {
+      if ($uploadError === 'extension') {
         return $this->response(400, "failed", "Format file tidak didukung. Harap unggah PDF, Word, Excel, atau PPT.");
       }
 
-      // maximum file size limit (10MB)
-      if ($file['size'] > 10 * 1024 * 1024) {
+      if ($uploadError === 'size') {
         return $this->response(400, "failed", "Ukuran file materi melebihi batas maksimum (10MB).");
       }
 
+      if ($uploadError !== null) {
+        return $this->response(400, "failed", "Isi file materi tidak valid.");
+      }
+
       // ensure upload directory exists
-      $uploadDir = __DIR__ . '/../uploads/';
+      $uploadDir = __DIR__ . '/../../uploads/';
       if (!is_dir($uploadDir)) {
         mkdir($uploadDir, 0755, true);
       }
@@ -1316,27 +1241,8 @@ class LeaderController
         throw new \Exception("Koneksi database bukan instance PDO yang valid.");
       }
 
-      // 1. SANITIZE & VALIDATE LEADER CREDENTIALS
-      $leaderId = $requestData['leader_id'] ?? '';
-      $zone = $requestData['zone'] ?? '';
-
-      // 2. FETCH LEADER ZONE IF NOT PROVIDED FROM FRONTEND
-      if (empty($zone)) {
-        if (empty($leaderId)) {
-          return $this->response(400, "failed", "Leader ID atau Zone diperlukan untuk otorisasi.");
-        }
-
-        $queryZone = "SELECT zona FROM users WHERE id = :leader_id AND role = 'leader' LIMIT 1";
-        $stmtZone = $this->conn->prepare($queryZone);
-        $stmtZone->execute([':leader_id' => $leaderId]);
-        $leader = $stmtZone->fetch(\PDO::FETCH_ASSOC);
-
-        if (!$leader || empty($leader['zona'])) {
-          return $this->response(404, "failed", "Data leader atau zona wilayah tidak ditemukan.");
-        }
-
-        $zone = $leader['zona'];
-      }
+      // 1. ZONE COMES FROM THE AUTHENTICATED LEADER SESSION
+      $zone = $this->authZone();
 
       $this->syncEventStatuses();
 
@@ -1378,19 +1284,16 @@ class LeaderController
   {
     // 1. EXTRACT AND VALIDATE INPUTS
     $eventId = isset($requestData['id']) ? (int) $requestData['id'] : 0;
-    $leaderId = isset($requestData['leader_id']) ? trim($requestData['leader_id']) : null;
-    $zoneInput = isset($requestData['zone']) ? strtoupper(trim($requestData['zone'])) : null;
 
     if ($eventId === 0) {
       return $this->response(400, "failed", "ID Event wajib diisi dan harus berupa angka.");
     }
 
-    if (empty($leaderId) || empty($zoneInput)) {
-      return $this->response(401, "failed", "Akses ditolak. Identitas leader atau zona tidak valid.");
-    }
-
     try {
-      // 2. FETCH EVENT DATA WITH ZONE SECURITY CHECK
+      // 2. ZONE COMES FROM THE AUTHENTICATED LEADER SESSION
+      $zoneInput = $this->authZone();
+
+      // 3. FETCH EVENT DATA WITH ZONE SECURITY CHECK
       // Memastikan leader hanya bisa melihat event yang sesuai dengan zonanya (atau zona 'umum')
       $queryEvent = "SELECT * FROM events WHERE id = ? AND (zona_target = ? OR zona_target = 'umum') LIMIT 1";
 
@@ -1488,28 +1391,21 @@ class LeaderController
     try {
       // 1. VALIDATE EVENT ID
       $eventId = isset($requestData['event_id']) ? (int) $requestData['event_id'] : 0;
-      $leaderId = isset($requestData['leader_id']) ? trim($requestData['leader_id']) : null;
-      $zoneInput = isset($requestData['zone']) ? strtoupper(trim($requestData['zone'])) : null;
 
       if ($eventId === 0) {
         return $this->response(400, "failed", "Id event tidak ditemukan.");
       }
 
-      if (empty($leaderId) || empty($zoneInput)) {
-        return $this->response(401, "failed", "Akses ditolak. Identitas leader atau zona tidak valid.");
-      }
+      // 2. ZONE COMES FROM THE AUTHENTICATED LEADER SESSION
+      $zoneInput = $this->authZone();
 
-      // 2. FETCH EXISTING EVENT DATA TO CHECK EXISTENCE & OLD FILE
+      // 3. FETCH EXISTING EVENT DATA TO CHECK EXISTENCE & OLD FILE
       $stmtOld = $this->conn->prepare("SELECT * FROM events WHERE id = ? LIMIT 1");
       $stmtOld->execute([$eventId]);
       $currentEvent = $stmtOld->fetch(\PDO::FETCH_ASSOC);
 
       if (!$currentEvent) {
         return $this->response(404, "failed", "Data event tidak ditemukan.");
-      }
-
-      if (empty($leaderId) || empty($zoneInput)) {
-        return $this->response(401, "failed", "Akses ditolak. Identitas leader atau zona tidak valid.");
       }
 
       if ($currentEvent['zona_target'] !== $zoneInput) {
@@ -1585,17 +1481,19 @@ class LeaderController
       // 4. HANDLE UPLOAD NEW MATERIAL FILE
       if (isset($files['material']) && $files['material']['error'] === UPLOAD_ERR_OK) {
         $file = $files['material'];
-        $fileExtension = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
 
-        // validate file extension
-        $allowedExtensions = ['pdf', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx'];
-        if (!in_array($fileExtension, $allowedExtensions, true)) {
+        [$fileExtension, $uploadError] = \Simak\Http\UploadValidator::checkMaterial($file);
+
+        if ($uploadError === 'extension') {
           return $this->response(400, "failed", "Format file tidak didukung.");
         }
 
-        // maximum file size limit (10MB)
-        if ($file['size'] > 10 * 1024 * 1024) {
+        if ($uploadError === 'size') {
           return $this->response(400, "failed", "Ukuran file materi melebihi batas maksimum (10MB).");
+        }
+
+        if ($uploadError !== null) {
+          return $this->response(400, "failed", "Isi file materi tidak valid.");
         }
 
         // sanitize raw file name
@@ -1612,7 +1510,7 @@ class LeaderController
         $uniqueSuffix = time() . '_' . bin2hex(random_bytes(3));
         $newFileName = "{$cleanFileName}_{$uniqueSuffix}.{$fileExtension}";
 
-        $uploadDir = __DIR__ . '/../uploads/';
+        $uploadDir = __DIR__ . '/../../uploads/';
         if (!is_dir($uploadDir)) {
           mkdir($uploadDir, 0755, true);
         }
@@ -1622,7 +1520,7 @@ class LeaderController
         if (move_uploaded_file($file['tmp_name'], $destPath)) {
           // delete old file from server if exists
           if (!empty($currentEvent['file_path'])) {
-            $oldFileFullPath = __DIR__ . '/../' . $currentEvent['file_path'];
+            $oldFileFullPath = __DIR__ . '/../../' . $currentEvent['file_path'];
             if (file_exists($oldFileFullPath)) {
               @unlink($oldFileFullPath);
             }
@@ -1699,18 +1597,15 @@ class LeaderController
    */
   public function deleteEvent($requestData)
   {
-    // 1. EXTRACT AND VALIDATE EVENT ID & LEADER IDENTITY
+    // 1. EXTRACT AND VALIDATE EVENT ID
     $eventId = $requestData['id'] ?? $requestData['eventId'] ?? $requestData['event_id'] ?? null;
-    $leaderId = isset($requestData['leader_id']) ? trim($requestData['leader_id']) : null;
-    $zoneInput = isset($requestData['zone']) ? strtoupper(trim($requestData['zone'])) : null;
 
     if (!$eventId || !is_numeric($eventId)) {
       return $this->response(400, "error", "ID event tidak valid atau tidak ditemukan.");
     }
 
-    if (empty($leaderId) || empty($zoneInput)) {
-      return $this->response(401, "error", "Akses ditolak. Identitas leader atau zona tidak valid.");
-    }
+    // 2. ZONE COMES FROM THE AUTHENTICATED LEADER SESSION
+    $zoneInput = $this->authZone();
 
     try {
       if (!$this->conn instanceof \PDO) {
@@ -1745,7 +1640,7 @@ class LeaderController
       if ($stmtEvent->rowCount() > 0) {
         // 4. REMOVE ASSOCIATED FILE FROM SERVER IF EXISTS
         if (!empty($filePath)) {
-          $fullPath = __DIR__ . '/../' . $filePath;
+          $fullPath = __DIR__ . '/../../' . $filePath;
           if (file_exists($fullPath)) {
             @unlink($fullPath);
           }

@@ -10,22 +10,22 @@
  *
  * Phase 4 scope (tasks.md §4.1–§4.4): the dashboard summary, the
  * payment-obligations list, the payment-history list, and the standalone
- * exchange-rate action. `api/user.php` is not wired yet (Phase 5).
+ * exchange-rate action (public; no auth required).
  *
  * Contract rules encoded here:
  * - `data` is present on `200` only; error responses never carry partial data.
  * - `400` failures name the first offending field in `errors`.
- * - `401` covers both a missing session and a non-jamaah role.
+ * - `401` covers a missing session; `403` covers a non-jamaah role.
  * - `500` messages are generic; SQL, stack traces, and column names are only
  *   written to `error_log`.
- * - The body `user_id` is never read (decision D6); every future query must
- *   scope by the id returned from the session guard.
+ * - The body `user_id` is never read (decision D6); every query must
+ *   scope by the id resolved by the auth middleware guard.
  *
  * Reference: docs/finance-simak/jamaah/api-contract.md §2–§3, §0.2
  */
 
-require_once __DIR__ . '/../api/auth.php';
-require_once __DIR__ . '/ExchangeRateService.php';
+require_once __DIR__ . '/../Core/auth.php';
+require_once __DIR__ . '/../Services/ExchangeRateService.php';
 
 class JamaahFinanceController
 {
@@ -295,13 +295,13 @@ class JamaahFinanceController
   /**
    * Return the cached SAR -> IDR snapshot for the dashboard rate card.
    *
-   * Contract §5.4. A fresh or stale cached value answers `200`; a missing cache
+   * Public read-only endpoint: no authentication required.
+   * A fresh or stale cached value answers `200`; a missing cache
    * with a failed upstream answers `500` and never a fabricated rate (FR-56).
    */
   public function getExchangeRate($data)
   {
-    // 1. the rate card still requires a jamaah session, like every finance action
-    $this->requireJamaahSession();
+    // 1. public rate lookup, no caller session required
     $this->prepareFinanceSession();
 
     try {
@@ -397,7 +397,7 @@ class JamaahFinanceController
 
     // 2. admin and leader accounts must not read jamaah finance data
     if (($authUser['role'] ?? '') !== self::JAMAHAH_ROLE) {
-      $this->respond(401, 'failed', 'Endpoint ini hanya dapat diakses oleh jamaah.');
+      $this->respond(403, 'failed', 'Endpoint ini hanya dapat diakses oleh jamaah.');
     }
 
     return $authUser;

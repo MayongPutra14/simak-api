@@ -1,6 +1,6 @@
 # API Contract — Admin & Leader Finance (Shared Read Scope)
 
-**Status:** Phase 1 contract — read-only shared surface.
+**Status:** Phase 1 contract — read-only shared surface. Updated for Security Update Phase 4: protected actions use the Bearer JWT middleware (401 authentication, 403 authorization); legacy `PHPSESSID` remains a temporary transition fallback only.
 **Audience:** PHP backend and React frontend.
 **Source:** `docs/finance-simak/prd-finance-feture-en-v2.md` §5.1–§5.2, §6, §7.6, §7.9, §8, §10.2–§10.3, §12–§13; the five HTML designs in `docs/finance-simak/admin-leader/designs/`; and `docs/finance-simak/jamaah/frontend-api-reference.md`.
 **Table reuse:** `payment_items`, `user_payment_obligations`, `payment_transactions`, `exchange_rates` exactly as defined in `docs/finance-simak/jamaah/api-contract.md` §9. Do not recreate or alter them.
@@ -39,24 +39,24 @@ No payment gateway, proof upload, USD support, or duplicate Holy Land transactio
 | Body dispatch | `body.action` | `body.action` |
 | Query string | **None** — all parameters live in the JSON body | **None** |
 | Request header | `Content-Type: application/json` | `Content-Type: application/json` |
-| Auth header | **None** — no `Authorization`, no token in body | **None** |
-| Credentials | axios instance with `withCredentials: true` (`PHPSESSID`) | axios instance with `withCredentials: true` (`PHPSESSID`) |
+| Auth header | `Authorization: Bearer <accessToken>` preferred; legacy `PHPSESSID` fallback only while `AUTH_LEGACY_SESSION_FALLBACK=true` | Same |
+| Credentials | axios instance with `withCredentials: true` (auth cookies + temporary fallback) | axios instance with `withCredentials: true` |
 | CORS | Entrypoint reflects `Origin` + `Access-Control-Allow-Credentials: true` | Same |
 
-The same `action` name is implemented once and mounted on both entrypoints. Role is resolved from the PHP session, never from the request body.
+The same `action` name is implemented once and mounted on both entrypoints. Role is resolved from the verified auth middleware context and fresh `users` row, never from the request body.
 
-### 2.1 Session prerequisite
+### 2.1 Auth prerequisite
 
-Log in through the existing flow (`login.php`). The response sets `PHPSESSID`; every finance call then rides that cookie.
+Log in through `login.php` and send the returned Access Token as `Authorization: Bearer <accessToken>`. During Phases 4–7 the middleware may accept the legacy `PHPSESSID` cookie when enabled and no Authorization header is present.
 
 | Guard | Response |
 | ----- | -------- |
-| No / expired session | `401` · `Sesi login tidak valid, silakan login kembali.` |
-| `admin.php` called by non-admin | `401` · `Endpoint ini hanya dapat diakses oleh admin.` |
-| `leader.php` called by non-leader | `401` · `Endpoint ini hanya dapat diakses oleh leader.` |
-| Leader session has no assigned zone | `401` · `Akun leader belum memiliki zona yang ditetapkan. Hubungi admin.` |
+| No / invalid / expired session | `401` · `Sesi login tidak valid, silakan login kembali.` |
+| `admin.php` called by non-admin | `403` · `Endpoint ini hanya dapat diakses oleh admin.` |
+| `leader.php` called by non-leader | `403` · `Endpoint ini hanya dapat diakses oleh leader.` |
+| Leader session has no assigned zone | `403` · `Akun leader belum memiliki zona yang ditetapkan. Hubungi admin.` |
 | Leader sends `zone` / `batch` in the body | Ignored. Server uses the session scope; never widen it. |
-| Leader requests a jamaah outside their zone | `401` · `Anda tidak memiliki akses ke data di luar zona Anda.` |
+| Leader requests a jamaah outside their zone | `403` · `Anda tidak memiliki akses ke data di luar zona Anda.` |
 
 ### 2.2 Frontend client rule
 
@@ -71,16 +71,17 @@ Log in through the existing flow (`login.php`). The response sets `PHPSESSID`; e
 The backend must resolve scope **before** running any query.
 
 ```php
-$role = $_SESSION['role'] ?? null;
+// Authenticated context from AuthMiddleware; never read from the request body.
+$role = $auth['role'] ?? null;
 
 if ($role === 'admin') {
     $zone  = $body['zone']  ?? 'all';   // optional filter
     $batch = $body['batch'] ?? 'all';   // optional kloter filter
 } elseif ($role === 'leader') {
-    $zone  = $_SESSION['zone'] ?? null;    // ignore body zone
-    $batch = $_SESSION['batch'] ?? 'all';  // ignore body batch
+    $zone  = $auth['zone'] ?? null;    // ignore body zone
+    $batch = $auth['batch'] ?? 'all';  // body batch never widens scope
     if (!$zone) {
-        fail(401, 'Akun leader belum memiliki zona yang ditetapkan. Hubungi admin.');
+        fail(403, 'Akun leader belum memiliki zona yang ditetapkan. Hubungi admin.');
     }
 } else {
     fail(401, 'Sesi login tidak valid, silakan login kembali.');
@@ -91,7 +92,7 @@ if ($role === 'admin') {
 | ------ | ------------- | ---------------------- | ---------------------- |
 | `get_finance_overview` | All zones / all kloter | `zone`, `batch` (batch narrows `pilgrimSummary` only) | Session zone; body filters ignored |
 | `get_jamaah_payment_summary` | All zones / all kloter | `search`, `zone`, `batch`, `status`, `page`, `perPage` | Session zone; body `zone`/`batch` ignored |
-| `get_jamaah_payment_detail` | Any jamaah | `userId`, `transactionLimit` | Session zone only; cross-zone `userId` → `401` |
+| `get_jamaah_payment_detail` | Any jamaah | `userId`, `transactionLimit` | Session zone only; cross-zone `userId` → `403` |
 | `get_organization_finance` | All zones | `search`, `type`, `zone`, `period`, `page`, `perPage` | Session zone; body `zone` ignored |
 | `get_zone_finance_summary` | All zones A–F or one zone | `zone`, `period` | Session zone only; `zones` has one row |
 | `get_finance_transaction_history` | All zones | `search`, `type`, `zone`, `status`, `startDate`, `endDate`, `page`, `perPage` | Session zone; body `zone` ignored |
@@ -105,7 +106,7 @@ SQL scoping notes:
 
 `batch` is the JSON name for the kloter. It maps to the legacy `users.kloter` / `users.batch` column depending on the real schema.
 
-Never trust body `leader_id`, `user_id`, `zone`, or `batch` for scope. Only the PHP session identifies the leader and the assigned zone/kloter.
+Never trust body `leader_id`, `user_id`, `zone`, or `batch` for scope. Only the verified auth middleware context identifies the leader and the assigned zone/kloter.
 
 ---
 
@@ -131,13 +132,15 @@ Never trust body `leader_id`, `user_id`, `zone`, or `batch` for scope. Only the 
 
 `errors` always contains exactly one field: the first offending field.
 
-### 4.3 Auth failure (`401`) / server error (`500`)
+### 4.3 Auth failure (`401` / `403`) / server error (`500`)
 
-`401`:
+`401` (missing/invalid authentication):
 
 ```json
 { "status": "failed", "message": "Sesi login tidak valid, silakan login kembali." }
 ```
+
+`403` (authenticated but not authorized) uses the same envelope with the exact Indonesian role/zone/cross-zone message shown in §8.
 
 `500`:
 
@@ -149,7 +152,8 @@ Never trust body `leader_id`, `user_id`, `zone`, or `batch` for scope. Only the 
 | ---- | -------- | ------ | -------- | ---- |
 | `200` | `success` | always present | omitted | Handled. |
 | `400` | `failed` | omitted | always present, one field | Invalid filter, malformed JSON, unknown action, out-of-range page. |
-| `401` | `failed` | omitted | omitted | No session, wrong entrypoint role, leader without zone, cross-zone detail. |
+| `401` | `failed` | omitted | omitted | No / invalid / expired session. |
+| `403` | `failed` | omitted | omitted | Wrong entrypoint role, leader without zone, cross-zone detail. |
 | `500` | `error` | omitted | omitted | DB failure, unexpected exception. Never leaks SQL or stack traces. |
 
 Rules:
@@ -665,7 +669,7 @@ Design 03 — detail modal.
 
 Rules:
 
-- Leader may only request a jamaah in their session zone; otherwise `401`.
+- Leader may only request a jamaah in their session zone; otherwise `403`.
 - `obligations` returns every obligation, including obligations for inactive payment items (BR-09).
 - `transactions` returns the latest `transactionLimit` rows, `paidAt` DESC then `id` DESC; `transactionsTotal` counts all rows.
 - Transaction `status` is normalized in this contract; `paidAmount` still counts only `verified` rows.
@@ -977,11 +981,11 @@ Rules:
 
 | Kind | Exact message |
 | ---- | ------------- |
-| `401` no session | `Sesi login tidak valid, silakan login kembali.` |
-| `401` wrong role on `admin.php` | `Endpoint ini hanya dapat diakses oleh admin.` |
-| `401` wrong role on `leader.php` | `Endpoint ini hanya dapat diakses oleh leader.` |
-| `401` leader without zone | `Akun leader belum memiliki zona yang ditetapkan. Hubungi admin.` |
-| `401` cross-zone detail | `Anda tidak memiliki akses ke data di luar zona Anda.` |
+| `401` no / invalid session | `Sesi login tidak valid, silakan login kembali.` |
+| `403` wrong role on `admin.php` | `Endpoint ini hanya dapat diakses oleh admin.` |
+| `403` wrong role on `leader.php` | `Endpoint ini hanya dapat diakses oleh leader.` |
+| `403` leader without zone | `Akun leader belum memiliki zona yang ditetapkan. Hubungi admin.` |
+| `403` cross-zone detail | `Anda tidak memiliki akses ke data di luar zona Anda.` |
 | `500` generic | `Terjadi kesalahan pada server. Silakan coba lagi.` |
 
 ---
@@ -1077,10 +1081,10 @@ Filters are sent to the API (server-side), not applied client-side. Reset restor
 
 ## 12. Backend acceptance checklist
 
-- [ ] All six actions are `POST` to `admin.php` / `leader.php`, pure JSON body, no query string, no `Authorization` header.
-- [ ] Missing/expired session or wrong entrypoint role → `401` with the exact Indonesian message.
-- [ ] Leader scope is resolved from the session; body `zone` / `batch` cannot widen it.
-- [ ] Leader without a zone → `401`; cross-zone `userId` → `401`.
+- [ ] All six actions are `POST` to `admin.php` / `leader.php`, pure JSON body, no query string, `Authorization: Bearer <accessToken>` (or temporary legacy session fallback).
+- [ ] Missing/invalid/expired session → `401`; wrong entrypoint role → `403` with the exact Indonesian message.
+- [ ] Leader scope is resolved from the verified auth middleware context; body `zone` / `batch` cannot widen it.
+- [ ] Leader without a zone → `403`; cross-zone `userId` → `403`.
 - [ ] Admin can filter by `zone` / `batch`; leader receives only session-zone data.
 - [ ] Every `200` response includes `capabilities` and `scope`.
 - [ ] `canManage` is `true` for Admin and `false` for Leader; `writeActionsEnabled` is `false` in Phase 1.

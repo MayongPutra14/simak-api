@@ -22,7 +22,7 @@ organizational zone finance, Holy Land report, audit log, payment gateway, proof
 | Response `Content-Type` | `application/json; charset=utf-8`                                   |
 | Client                  | `api` axios instance in `src/utils/user/api.js` (`withCredentials`) |
 
-One file, multiplexed by `body.action`. No custom headers, no `Authorization`, no token in the body.
+One file, multiplexed by `body.action`. Protected actions use `Authorization: Bearer <accessToken>`; legacy `PHPSESSID` remains a temporary transition fallback only. `get_exchange_rate` is public.
 
 ---
 
@@ -30,8 +30,8 @@ One file, multiplexed by `body.action`. No custom headers, no `Authorization`, n
 
 | Rule                | Requirement                                                                                              |
 | ------------------- | -------------------------------------------------------------------------------------------------------- |
-| Identity            | Resolved from the PHP session (`PHPSESSID` cookie), never from the body.                                 |
-| Role                | Session role must be `user`. Any other role → `401`.                                                     |
+| Identity            | Resolved from the verified token session + fresh `users` row via centralized middleware, never from the body. Legacy `PHPSESSID` fallback only while `AUTH_LEGACY_SESSION_FALLBACK=true`. |
+| Role                | Session role must be `user`. Any other role → `403`.                                                     |
 | `user_id` in body   | Must be **ignored or rejected**. Return only the caller's rows.                                          |
 | Other jamaah's data | Never returned, even with a manipulated `obligation_id` / reference number.                              |
 | Onboarding          | Frontend guards the routes with `RequiredCompletedIdentity`; backend keeps checking session + role only. |
@@ -39,7 +39,7 @@ One file, multiplexed by `body.action`. No custom headers, no `Authorization`, n
 ```
 POST /simak_api/api/user.php HTTP/1.1
 Content-Type: application/json
-Cookie: PHPSESSID=...
+Authorization: Bearer <accessToken>
 ```
 
 ---
@@ -60,14 +60,15 @@ Every response is JSON and always includes `status` and `message`.
 | ----- | --------- | ----------------------------------------------------------------------------------- | ----------------------------- |
 | `200` | `success` | Request handled. `data` is never `null`; lists use `[]`.                            | omitted                       |
 | `400` | `failed`  | Invalid filter, unknown enum, `page < 1`, `perPage` outside `5–50`, malformed JSON. | optional `{ field: message }` |
-| `401` | `failed`  | No session, expired session, or role ≠ `user`.                                      | omitted                       |
+| `401` | `failed`  | No / invalid / expired session.                                                     | omitted                       |
+| `403` | `failed`  | Authenticated but role ≠ `user`.                                                    | omitted                       |
 | `500` | `error`   | DB/query failure, unexpected exception, exchange-rate upstream failure.             | omitted                       |
 
 Rules:
 
 - `message` is **Indonesian, user-facing**, and safe to render verbatim.
 - `data` contains **only** the payload for `200`. Do not send partial data with an error.
-- Never return `200` + `status: "failed"` for these four actions. This intentionally differs from the
+- Never return `200` + `status: "failed"` for these three protected actions. This intentionally differs from the
   legacy attendance handlers; the finance client must map errors from `error.response.data.message`
   (fall back to a generic Indonesian message when the body is not JSON).
 - `500` must not leak SQL, stack traces, or column names.
@@ -112,10 +113,10 @@ Legacy labels from the mockups (`Perlengkapan`, `Pembinaan`) must be migrated to
 
 | #   | Action                       | Method | Path       | Auth                 | Page                |
 | --- | ---------------------------- | ------ | ---------- | -------------------- | ------------------- |
-| 1   | `get_my_finance_summary`     | POST   | `user.php` | Session, role `user` | Financial Dashboard |
-| 2   | `get_my_payment_obligations` | POST   | `user.php` | Session, role `user` | Payment Obligations |
-| 3   | `get_my_payment_history`     | POST   | `user.php` | Session, role `user` | Payment History     |
-| 4   | `get_exchange_rate`          | POST   | `user.php` | Session, role `user` | Dashboard rate card |
+| 1   | `get_my_finance_summary`     | POST   | `user.php` | Bearer, role `user`  | Financial Dashboard |
+| 2   | `get_my_payment_obligations` | POST   | `user.php` | Bearer, role `user`  | Payment Obligations |
+| 3   | `get_my_payment_history`     | POST   | `user.php` | Bearer, role `user`  | Payment History     |
+| 4   | `get_exchange_rate`          | POST   | `user.php` | Public (no auth)     | Dashboard rate card |
 
 There is **no** obligation-detail endpoint. The detail modal reads the row already returned by
 endpoint 2 (PRD §10.4: no separate Payment Component Detail page).
@@ -396,7 +397,7 @@ Full personal transaction list with search, category/year filters, and paginatio
 
 ### 5.4 `get_exchange_rate`
 
-SAR → IDR reference rate for the dashboard card. Read-only, cached server-side.
+SAR → IDR reference rate for the dashboard card. Read-only, cached server-side, public (no authentication required).
 
 **Request**
 
@@ -591,8 +592,8 @@ Notes:
 
 ## 10. Backend acceptance checklist
 
-- [ ] All four actions are `POST user.php`, JSON body, no query string, no `Authorization` header.
-- [ ] Missing/expired session or non-`user` role → `401` + Indonesian `message`.
+- [ ] The three protected actions are `POST user.php`, JSON body, no query string, `Authorization: Bearer <accessToken>` (or temporary legacy session fallback); `get_exchange_rate` is public.
+- [ ] Missing/invalid/expired session → `401`; non-`user` role → `403` + Indonesian `message`.
 - [ ] Body `user_id`, `obligation_id`, or reference tampering cannot read another jamaah's rows.
 - [ ] Money fields are JSON numbers (`45000000`), never formatted strings.
 - [ ] `data` is never `null`; list arrays are `[]` when empty; `pagination.totalPages` is `0` when empty.

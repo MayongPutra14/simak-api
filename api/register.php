@@ -1,26 +1,36 @@
 <?php
-$origin = $_SERVER['HTTP_ORIGIN'] ?? '*';
+// SHARED HTTP SECURITY (CORS, headers, preflight)
+$httpSecurityProfile = 'register';
+require_once __DIR__ . '/../src/Core/http.php';
 
-header("Access-Control-Allow-Origin: $origin");
-header("Content-Type: application/json");
-// header("Access-Control-Allow-Origin: http://localhost:5173");
-header("Access-Control-Allow-Methods: POST, GET, OPTIONS");
-header("Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With");
+require_once __DIR__ . '/../src/Core/koneksi.php';
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-  http_response_code(200);
-  exit();
-}
-
-require_once __DIR__ . '/koneksi.php';
-
-$input = json_decode(file_get_contents('php://input'), true);
+$decoded = json_decode(file_get_contents('php://input'), true);
+$input = is_array($decoded) ? $decoded : [];
 
 $nama = $input['nama'] ?? $_POST['nama'] ?? '';
 $nomor_porsi = $input['nomor_porsi'] ?? $_POST['nomor_porsi'] ?? '';
 $whatsapp = $input['whatsapp'] ?? $_POST['whatsapp'] ?? '';
 $rawPassword = $input['password'] ?? $_POST['password'] ?? '';
-$password = !empty($rawPassword) ? password_hash($rawPassword, PASSWORD_BCRYPT) : '';
+
+// Only accept string values with sane lengths before hashing or querying.
+$nama = is_string($nama) ? trim($nama) : '';
+$nomor_porsi = is_string($nomor_porsi) ? trim($nomor_porsi) : '';
+$whatsapp = is_string($whatsapp) ? trim($whatsapp) : '';
+$rawPassword = is_string($rawPassword) ? $rawPassword : '';
+
+if ($nama === '' || $nomor_porsi === '' || $whatsapp === '' || $rawPassword === ''
+    || strlen($nomor_porsi) > 50 || strlen($rawPassword) > 1024) {
+  http_response_code(400);
+  echo json_encode([
+    "status" => "failed",
+    "status_code" => "Bad Request",
+    "message" => "Data pendaftaran tidak lengkap atau tidak valid."
+  ]);
+  exit;
+}
+
+$password = password_hash($rawPassword, PASSWORD_BCRYPT);
 $role = 'user';
 
 try {

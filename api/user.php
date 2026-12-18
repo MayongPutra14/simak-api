@@ -1,40 +1,17 @@
 <?php
-error_reporting(0);
-ini_set('display_errors', 0);
+// SHARED HTTP SECURITY (CORS, headers, preflight)
+$httpSecurityProfile = 'api';
+require_once __DIR__ . '/../src/Core/http.php';
 
-// Setup Header CORS
-$origin = $_SERVER['HTTP_ORIGIN'] ?? '';
-
-// Credentialed requests cannot use a wildcard origin. Reflect the request
-// origin so session cookies work for the allowed frontends.
-if ($origin !== '') {
-  header("Access-Control-Allow-Origin: $origin");
-  header('Vary: Origin');
-}
-
-header("Access-Control-Allow-Methods: GET, POST, OPTIONS, PUT, DELETE");
-header("Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With");
-header("Access-Control-Allow-Credentials: true");
-header("Content-Type: application/json; charset=UTF-8");
-
-// Handle Preflight Request
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-  http_response_code(200);
-  exit();
-}
-
-// LOGGER/HISTORY REQUEST
-require_once __DIR__ . '/logger.php';
+// SHARED BOOTSTRAP (config, logger, auth helpers)
+require_once __DIR__ . '/../src/Core/middleware.php';
 logIncomingRequest();
 
-// SESSION HELPERS
-require_once __DIR__ . '/auth.php';
-
 // Panggil file koneksi dan controller
-require_once __DIR__ . '/koneksi.php';
-require_once __DIR__ . '/../controllers/UserController.php';
-require_once __DIR__ . '/../controllers/ExchangeRateService.php';
-require_once __DIR__ . '/../controllers/JamaahFinanceController.php';
+require_once __DIR__ . '/../src/Core/koneksi.php';
+require_once __DIR__ . '/../src/Controllers/UserController.php';
+require_once __DIR__ . '/../src/Services/ExchangeRateService.php';
+require_once __DIR__ . '/../src/Controllers/JamaahFinanceController.php';
 
 // Validasi koneksi database
 if (!isset($conn)) {
@@ -52,7 +29,8 @@ $jamaahFinanceController = new JamaahFinanceController($conn);
 
 // Pembacaan payload JSON & Form-Data
 $json = file_get_contents('php://input');
-$requestData = json_decode($json, true) ?? [];
+$decoded = json_decode($json, true);
+$requestData = is_array($decoded) ? $decoded : [];
 
 if (empty($requestData)) {
   $requestData = $_POST;
@@ -60,6 +38,22 @@ if (empty($requestData)) {
 
 // Ambil aksi dari parameter query URL (?action=...) atau dari body request
 $action = $_GET['action'] ?? $requestData['action'] ?? '';
+
+// Publik: hadith/doa proxy dan kurs referensi tidak memerlukan autentikasi
+$publicActions = [
+  'search_hadith',
+  'get_hadith_books',
+  'get_hadith_by_books',
+  'search_doa_by_query',
+  'get_doa_categories',
+  'get_doa_by_category',
+  'get_exchange_rate',
+];
+
+if (!in_array($action, $publicActions, true)) {
+  $auth = new \Simak\Auth\AuthMiddleware($conn);
+  $auth->requireRole('user', 'Endpoint ini hanya dapat diakses oleh jamaah.');
+}
 
 // Routing Endpoint User
 switch ($action) {
@@ -76,7 +70,7 @@ switch ($action) {
     break;
 
   case 'update_user_profile':
-    $adminController->updateUserProfile($requestData);
+    $userController->updateUserProfile($requestData);
     break;
 
   case 'get_event_dashboard':

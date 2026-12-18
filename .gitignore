@@ -1,6 +1,8 @@
 prompts
 uploads/*
+!uploads/.htaccess
 logs/*
-api/koneksi.php
+src/Core/koneksi.php
 .env
+/vendor/
 scripts

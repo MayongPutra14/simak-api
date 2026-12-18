@@ -1,6 +1,8 @@
 <?php
 
-require_once __DIR__ . '/AttendanceRecapService.php';
+use Simak\Auth\AuthMiddleware;
+
+require_once __DIR__ . '/../Services/AttendanceRecapService.php';
 
 class AdminController
 {
@@ -16,6 +18,12 @@ class AdminController
    */
   private function response($statusCode, $statusText, $message, $data = null)
   {
+    // Internal details stay in the log, never in the API response.
+    if ($statusCode >= 500) {
+      error_log('[api] ' . $message);
+      $message = 'Terjadi kesalahan pada server.';
+    }
+
     http_response_code($statusCode);
     $payload = [
       "status" => $statusText,
@@ -65,8 +73,12 @@ class AdminController
   // update password
   public function updatePassword($requestData)
   {
-    // extract input parameters from request payload
-    $user_id = $requestData['user_id'] ?? '';
+    // identity comes from the verified token session, never the payload
+    $authUser = AuthMiddleware::current();
+    if (!$authUser || ($authUser['role'] ?? null) !== 'admin') {
+      return $this->response(401, "failed", "Sesi login tidak valid, silakan login kembali.");
+    }
+    $user_id = $authUser['userId'] ?? '';
     $password_baru = $requestData['newPassword'] ?? '';
 
     // validate required fields
@@ -789,6 +801,12 @@ class AdminController
         $this->conn->rollBack();
       }
 
+      // Keep intentional business messages, never raw database errors.
+      if ($e instanceof \PDOException) {
+        error_log('[api] edit user database error: ' . $e->getMessage());
+        return $this->response(400, "failed", "Gagal memperbarui data pengguna.");
+      }
+
       return $this->response(400, "failed", $e->getMessage());
     }
   }
@@ -1066,20 +1084,22 @@ class AdminController
     if (isset($files['material']) && $files['material']['error'] === UPLOAD_ERR_OK) {
       $file = $files['material'];
 
-      $allowedExtensions = ['pdf', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx'];
-      $fileExtension = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
+      [$fileExtension, $uploadError] = \Simak\Http\UploadValidator::checkMaterial($file);
 
-      if (!in_array($fileExtension, $allowedExtensions, true)) {
+      if ($uploadError === 'extension') {
         return $this->response(400, "failed", "Format file tidak didukung. Harap unggah PDF, Word, Excel, atau PPT.");
       }
 
-      // maximum file size limit (10MB)
-      if ($file['size'] > 10 * 1024 * 1024) {
+      if ($uploadError === 'size') {
         return $this->response(400, "failed", "Ukuran file materi melebihi batas maksimum (10MB).");
       }
 
+      if ($uploadError !== null) {
+        return $this->response(400, "failed", "Isi file materi tidak valid.");
+      }
+
       // ensure upload directory exists
-      $uploadDir = __DIR__ . '/../uploads/';
+      $uploadDir = __DIR__ . '/../../uploads/';
       if (!is_dir($uploadDir)) {
         mkdir($uploadDir, 0755, true);
       }
@@ -1308,23 +1328,53 @@ class AdminController
   {
     try {
       // 1. VALIDATE EVENT ID
-      $eventId = $data['event_id'] ?? null;
-      if (!$eventId) {
+      $eventId = isset($data['event_id']) && is_numeric($data['event_id']) ? (int) $data['event_id'] : 0;
+      if ($eventId === 0) {
         return $this->response(400, "failed", "Parameter event_id wajib diisi.");
       }
 
       // 2. MAP & SANITIZE PAYLOAD DATA
-      $namaEvent = $data['eventName'] ?? '';
-      $deskripsiEvent = $data['description'] ?? '';
-      $tempat = $data['location'] ?? '';
-      $pembicara = $data['speaker'] ?? '';
-      $jenisEvent = $data['category'] ?? 'jamaah';
-      $zonaTarget = $data['zone'] ?? null;
-      $waktuEvent = !empty($data['timeStart']) ? $data['timeStart'] : null;
-      $waktuSelesai = !empty($data['timeEnd']) ? $data['timeEnd'] : null;
-      $status = $data['status'] ?? null;
-      $latitude = !empty($data['latitude']) ? $data['latitude'] : null;
-      $longitude = !empty($data['longitude']) ? $data['longitude'] : null;
+      $namaEvent = trim((string) ($data['eventName'] ?? ''));
+      $deskripsiEvent = trim((string) ($data['description'] ?? ''));
+      $tempat = trim((string) ($data['location'] ?? ''));
+      $pembicara = trim((string) ($data['speaker'] ?? ''));
+
+      // validate event category enum ('leader', 'jamaah')
+      $categoryInput = strtolower(trim((string) ($data['category'] ?? '')));
+      if ($categoryInput !== '' && !in_array($categoryInput, ['leader', 'jamaah'], true)) {
+        return $this->response(400, "failed", "Kategori event tidak valid.");
+      }
+      $jenisEvent = $categoryInput !== '' ? $categoryInput : 'jamaah';
+
+      // validate target zone enum
+      $allowedZona = ['A', 'B', 'C', 'D', 'E', 'F', 'umum'];
+      $zoneInput = strtoupper(trim((string) ($data['zone'] ?? '')));
+      if ($zoneInput !== '' && !in_array($zoneInput, $allowedZona, true)) {
+        return $this->response(400, "failed", "Zona target tidak valid.");
+      }
+      $zonaTarget = $zoneInput !== '' ? $zoneInput : null;
+
+      // validate event status enum ('mendatang', 'live', 'selesai')
+      $statusInput = trim((string) ($data['status'] ?? ''));
+      if ($statusInput !== '' && !in_array($statusInput, ['mendatang', 'live', 'selesai'], true)) {
+        return $this->response(400, "failed", "Status event tidak valid.");
+      }
+      $status = $statusInput !== '' ? $statusInput : null;
+
+      // format start time & end time
+      $waktuEvent = !empty($data['timeStart']) ? trim((string) $data['timeStart']) : null;
+      $waktuSelesai = !empty($data['timeEnd']) ? trim((string) $data['timeEnd']) : null;
+
+      if ($waktuEvent !== null && strtotime($waktuEvent) === false) {
+        return $this->response(400, "failed", "Format tanggal dan waktu mulai event tidak valid.");
+      }
+
+      if ($waktuSelesai !== null && strtotime($waktuSelesai) === false) {
+        return $this->response(400, "failed", "Format tanggal dan waktu selesai event tidak valid.");
+      }
+
+      $latitude = isset($data['latitude']) && $data['latitude'] !== '' ? (float) $data['latitude'] : null;
+      $longitude = isset($data['longitude']) && $data['longitude'] !== '' ? (float) $data['longitude'] : null;
       $radius = isset($data['radius']) ? (int) $data['radius'] : 100;
 
       // 3. FETCH EXISTING EVENT DATA TO CHECK FOR OLD FILE
@@ -1342,12 +1392,19 @@ class AdminController
       if (isset($files['material']) && $files['material']['error'] === UPLOAD_ERR_OK) {
         $fileTmpPath = $files['material']['tmp_name'];
         $fileName = $files['material']['name'];
-        $fileExtension = strtolower(pathinfo($fileName, PATHINFO_EXTENSION));
 
-        // validate file extension
-        $allowedExtensions = ['pdf', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx'];
-        if (!in_array($fileExtension, $allowedExtensions, true)) {
+        [$fileExtension, $uploadError] = \Simak\Http\UploadValidator::checkMaterial($files['material']);
+
+        if ($uploadError === 'extension') {
           return $this->response(400, "failed", "Format file tidak didukung.");
+        }
+
+        if ($uploadError === 'size') {
+          return $this->response(400, "failed", "Ukuran file materi melebihi batas maksimum (10MB).");
+        }
+
+        if ($uploadError !== null) {
+          return $this->response(400, "failed", "Isi file materi tidak valid.");
         }
 
         // sanitize raw file name
@@ -1364,7 +1421,7 @@ class AdminController
         $uniqueSuffix = time() . '_' . bin2hex(random_bytes(3));
         $newFileName = "{$cleanFileName}_{$uniqueSuffix}.{$fileExtension}";
 
-        $uploadDir = __DIR__ . '/../uploads/';
+        $uploadDir = __DIR__ . '/../../uploads/';
 
         if (!is_dir($uploadDir)) {
           mkdir($uploadDir, 0755, true);
@@ -1375,7 +1432,7 @@ class AdminController
         if (move_uploaded_file($fileTmpPath, $destPath)) {
           // delete old file from server if exists
           if (!empty($currentEvent['file_path'])) {
-            $oldFileFullPath = __DIR__ . '/../' . $currentEvent['file_path'];
+            $oldFileFullPath = __DIR__ . '/../../' . $currentEvent['file_path'];
             if (file_exists($oldFileFullPath)) {
               @unlink($oldFileFullPath);
             }
@@ -1482,7 +1539,7 @@ class AdminController
       if ($stmtEvent->rowCount() > 0) {
         // 4. REMOVE ASSOCIATED FILE FROM SERVER IF EXISTS
         if (!empty($filePath)) {
-          $fullPath = __DIR__ . '/../' . $filePath;
+          $fullPath = __DIR__ . '/../../' . $filePath;
           if (file_exists($fullPath)) {
             @unlink($fullPath);
           }

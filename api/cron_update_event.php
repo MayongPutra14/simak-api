@@ -7,7 +7,7 @@ if (php_sapi_name() !== 'cli' && !$isLocalhost) {
   exit('Forbidden: Direct access not allowed.');
 }
 
-require_once __DIR__ . '/api/koneksi.php';
+require_once __DIR__ . '/../src/Core/koneksi.php';
 
 try {
 
@@ -42,5 +42,5 @@ try {
 
 } catch (Exception $e) {
   error_log("Cron Sync Error: " . $e->getMessage());
-  echo "Error executing event status sync: " . $e->getMessage();
+  echo "Error executing event status sync.\n";
 }
