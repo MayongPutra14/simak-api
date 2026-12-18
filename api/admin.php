@@ -28,10 +28,6 @@ $adminController = new AdminController($conn);
 // initialize the shared finance controller (same connection, read-only actions)
 $adminLeaderFinanceController = new AdminLeaderFinanceController($conn);
 
-// REQUIRE ADMIN AUTHENTICATION
-$auth = new \Simak\Auth\AuthMiddleware($conn);
-$auth->requireRole('admin', 'Endpoint ini hanya dapat diakses oleh admin.');
-
 // READ REQUEST PAYLOAD (JSON & FORM-DATA)
 $json = file_get_contents('php://input');
 $decoded = json_decode($json, true);
@@ -43,6 +39,12 @@ if (empty($requestData)) {
 
 // EXTRACT ACTION FROM GET QUERY OR REQUEST BODY
 $action = $_GET['action'] ?? $requestData['action'] ?? '';
+
+// REQUIRE ADMIN AUTHENTICATION (public landing content exempt)
+$auth = new \Simak\Auth\AuthMiddleware($conn);
+if (!in_array($action, ['get_landing_content'], true)) {
+  $auth->requireRole('admin', 'Endpoint ini hanya dapat diakses oleh admin.');
+}
 
 // ROUTING ENDPOINT ADMIN
 switch ($action) {
